@@ -305,27 +305,19 @@ fn handle_inference_job(
 ) {
     status.lock().unwrap().busy_model = Some(task.model());
 
-    let terminal = match worker.ensure_runtime(&sender) {
-        Ok(()) => {
-            configure_audiocpp_logging(daemon_verbose);
-            let _log_guard = task.verbose().then(|| {
-                let log_sender = sender.clone();
-                audiocpp::set_log_callback(move |level, msg| {
-                    log_sender.log(&format!("[audiocpp {level:?}] {}", msg.trim_end()));
-                });
-                RestoreLogGuard(daemon_verbose)
-            });
+    let _log_guard = task.verbose().then(|| {
+        let log_sender = sender.clone();
+        audiocpp::set_log_callback(move |level, msg| {
+            log_sender.log(&format!("[audiocpp {level:?}] {}", msg.trim_end()));
+        });
+        RestoreLogGuard(daemon_verbose)
+    });
 
-            worker
-                .run_task(task, &sender)
-                .unwrap_or_else(|err| StreamEvent::Error {
-                    message: err.to_string(),
-                })
-        }
-        Err(err) => StreamEvent::Error {
+    let terminal = worker
+        .run_task(task, &sender)
+        .unwrap_or_else(|err| StreamEvent::Error {
             message: err.to_string(),
-        },
-    };
+        });
     let _ = sender.send(&terminal);
 
     let mut snap = status.lock().unwrap();
@@ -334,9 +326,6 @@ fn handle_inference_job(
 }
 
 fn configure_audiocpp_logging(verbose: bool) {
-    if !audiocpp::is_initialized() {
-        return;
-    }
     if verbose {
         audiocpp::set_log_callback(|level, msg| {
             eprintln!("[audiocpp {level:?}] {}", msg.trim_end());

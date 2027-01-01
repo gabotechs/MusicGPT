@@ -43,9 +43,7 @@ fn from_cstr(ptr: *const c_char) -> String {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let lib_path = std::env::var("MUSICGPT_AUDIOCPP_LIB")
-        .expect("set MUSICGPT_AUDIOCPP_LIB to the path of libaudiocpp.{dylib,so,dll}");
-    let lib = unsafe { audiocpp_sys::init_from(&lib_path)? };
+    let lib = audiocpp_sys::try_lib()?;
 
     let prompt = args.get(1).map(String::as_str).unwrap_or(DEFAULT_PROMPT);
     let duration_sec = args.get(3).map(String::as_str).unwrap_or("10");

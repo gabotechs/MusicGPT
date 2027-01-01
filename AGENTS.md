@@ -74,8 +74,8 @@ Mandatory parity gate for every `audiocpp-sys` change:
 The thin wrapper should only:
 
 1. Expose the `bindgen`-generated `audiocpp.h` C ABI types and `AudiocppLib`
-2. Load `libaudiocpp.{dylib,so,dll}` via `libloading` (with platform sibling-library resolution)
-3. Hold the process-global `AudiocppLib` handle (`init_from`, `try_lib`, `lib`)
+2. Locate/download (behind the default `download` feature) and load `libaudiocpp.{dylib,so,dll}` via `libloading` (with platform sibling-library resolution)
+3. Hold the process-global `AudiocppLib` handle (`init_from`, `loaded`, `try_lib`, `lib`)
 
 ALL ergonomic wrappers, error conversions, and safe Rust APIs belong in
 `audiocpp` (or higher crates), never in `audiocpp-sys`.
@@ -108,7 +108,7 @@ Rules for `audiocpp`:
   the CLI contract — `Args`, `run(&Args) -> Result<RunReport, ...>`, and the
   structured runtime report types (`RunReport`, `StageMetric`, `RunOutcome`,
   `LoadedModelMetric`). Every internal module (`cli`, `config`, `daemon`,
-  `model_manager`, `runner`, `runtime`, `wav`) stays private (`mod`).
+  `model_manager`, `runner`, `wav`) stays private (`mod`).
 - **Observable runtime metrics:** `run(&Args)` returns `RunReport` (analogous to
   database `EXPLAIN ANALYZE`) with wall-clock duration, ordered per-stage
   timings (`daemon.*`, `model.*`, `session.*`, `inference`, `output.*`), and
@@ -132,4 +132,4 @@ Follow the repo testing skill at `.agents/skills/tests/SKILL.md`:
   (`Args::try_parse_from` + `musicgpt::run(&args)` with `--home <tempdir>`),
   asserting on `RunReport` (`stages`, `outcome`) and observable side effects.
 - Running `cargo test -p audiocpp-sys` must work out of the box without manually
-  setting `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, or `MUSICGPT_AUDIOCPP_LIB`.
+  setting `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, or `AUDIOCPP_LIB`.

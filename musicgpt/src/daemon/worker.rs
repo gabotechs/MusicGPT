@@ -108,7 +108,6 @@ struct LoadedSlot {
 }
 
 pub(super) struct Worker {
-    home_dir: PathBuf,
     registry: Option<Registry>,
     manager: ModelManager,
     max_loaded_models: usize,
@@ -122,35 +121,12 @@ impl Worker {
         max_loaded_models: usize,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
-            home_dir: home_dir.to_path_buf(),
             registry: None,
             manager: ModelManager::in_home(home_dir)?,
             max_loaded_models: max_loaded_models.max(1),
             threads: default_threads(),
             slots: Vec::new(),
         })
-    }
-
-    /// Lazily downloads/loads `libaudiocpp` and creates the [`Registry`] on first inference.
-    pub(super) fn ensure_runtime(
-        &mut self,
-        sender: &EventSender,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if self.registry.is_some() {
-            return Ok(());
-        }
-        let was_initialized = audiocpp::is_initialized();
-        let t0 = Instant::now();
-        crate::runtime::ensure_loaded(&self.home_dir, |msg| sender.log(msg))?;
-        if !was_initialized {
-            sender.metric(
-                "runtime.load",
-                t0.elapsed(),
-                Some(audiocpp::build_version()),
-            );
-        }
-        self.registry = Some(Registry::new()?);
-        Ok(())
     }
 
     pub(super) fn loaded_models(&self) -> Vec<LoadedModelInfo> {
@@ -402,11 +378,13 @@ impl Worker {
             sender.log(&format!("Unloading {}...", evicted.id));
         }
 
-        self.ensure_runtime(sender)?;
-
         sender.log(&format!("Loading {}...", model_id));
         let t0 = Instant::now();
-        let model = self.registry.as_mut().unwrap().load_model(
+        let registry = match self.registry.as_mut() {
+            Some(reg) => reg,
+            None => self.registry.insert(Registry::new()?),
+        };
+        let model = registry.load_model(
             &model_path,
             Some(&ModelConfig::with_family(model_id.spec().audiocpp_family)),
             None,

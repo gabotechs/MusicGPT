@@ -11,12 +11,15 @@ autotests = false
 name = "integration"
 path = "tests/main.rs"
 
+[features]
+default = ["download"]
+download = ["audiocpp-sys/download"]
+cuda = ["audiocpp-sys/cuda"]
+vulkan = ["audiocpp-sys/vulkan"]
+
 [dependencies]
-audiocpp-sys = { version = "0.1.0", path = "../audiocpp-sys" }
+audiocpp-sys = { version = "0.1.0", path = "../audiocpp-sys", default-features = false }
 thiserror = "2"
 
 [dev-dependencies]
-flate2 = "1.0"
-reqwest = { version = "0.12", features = ["blocking"] }
-tar = "0.4"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+reqwest = { version = "0.13", features = ["blocking"] }

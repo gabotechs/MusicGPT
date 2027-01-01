@@ -31,9 +31,8 @@ impl Registry {
     }
 
     fn create_inner(config_path: Option<&str>) -> Result<Self> {
-        let api = audiocpp_sys::try_lib().ok_or_else(|| {
-            Error::load_failed("audio.cpp runtime is not initialized; call audiocpp::init_from")
-        })?;
+        let api = audiocpp_sys::try_lib().map_err(|err| Error::load_failed(err.to_string()))?;
+        crate::sync_log_callback(api);
         let cfg_c = opt_cstring(config_path)?;
         let cfg_ptr = cfg_c.as_ref().map_or(ptr::null(), |s| s.as_ptr());
         let mut raw = ptr::null_mut();

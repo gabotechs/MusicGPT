@@ -81,7 +81,7 @@ assert_snapshot!(report, @"...");
   discriminants, NULL vs empty string handling, error status propagation,
   callback plumbing, and handle ownership/lifetimes.
 - `cargo test -p audiocpp-sys` must pass out of the box without manually
-  setting `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, or `MUSICGPT_AUDIOCPP_LIB`.
+  setting `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, or `AUDIOCPP_LIB`.
 
 ## 4. Discipline & Verification
 

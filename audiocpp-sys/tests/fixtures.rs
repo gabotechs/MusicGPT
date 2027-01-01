@@ -34,11 +34,7 @@ pub fn lock_runtime() -> MutexGuard<'static, ()> {
 }
 
 pub fn api() -> &'static AudiocppLib {
-    if let Some(lib) = audiocpp_sys::try_lib() {
-        return lib;
-    }
-    let lib_path = ensure_test_library();
-    unsafe { audiocpp_sys::init_from(&lib_path).expect("failed to load libaudiocpp") }
+    audiocpp_sys::lib()
 }
 
 pub fn cstr(s: &str) -> CString {
@@ -173,96 +169,6 @@ fn fixture_root() -> PathBuf {
         .join("target")
         .join("audiocpp-test-fixtures")
         .join(UPSTREAM_TAG)
-}
-
-fn ensure_test_library() -> PathBuf {
-    if let Ok(custom) = std::env::var("MUSICGPT_AUDIOCPP_LIB") {
-        if !custom.is_empty() {
-            return PathBuf::from(custom);
-        }
-    }
-    let _guard = FIXTURES_LOCK.lock().unwrap();
-    let lib_dir = fixture_root().join("libs");
-    let lib_path = lib_dir.join(lib_filename());
-    let marker = lib_dir.join(".installed");
-    if marker.exists() && lib_path.exists() {
-        return lib_path;
-    }
-
-    let archive = archive_name();
-    let url =
-        format!("https://github.com/0xShug0/audio.cpp/releases/download/{UPSTREAM_TAG}/{archive}");
-    let _ = fs::remove_dir_all(&lib_dir);
-    fs::create_dir_all(&lib_dir).unwrap();
-
-    let archive_path = fixture_root().join(archive);
-    download_if_missing(&archive_path, &url);
-    extract_libs(&archive_path, &lib_dir);
-    let _ = fs::remove_file(&archive_path);
-    fs::write(&marker, &url).unwrap();
-    lib_path
-}
-
-fn lib_filename() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "libaudiocpp.dylib"
-    } else if cfg!(target_os = "windows") {
-        "audiocpp.dll"
-    } else {
-        "libaudiocpp.so"
-    }
-}
-
-fn archive_name() -> &'static str {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "audio-v0.9.9-lib-macos-arm64-metal.tar.gz",
-        ("macos", "x86_64") => "audio-v0.9.9-lib-macos-x64-cpu.tar.gz",
-        ("linux", "x86_64") => "audio-v0.9.9-lib-ubuntu-x64-cpu-portable.tar.gz",
-        ("linux", "aarch64") => "audio-v0.9.9-b583f2ff-lib-ubuntu-arm64-cpu-portable.tar.gz",
-        ("windows", "x86_64") => "audio-v0.9.9-lib-windows-x64-cpu-portable.zip",
-        (os, arch) => panic!("unsupported test target: {os}/{arch}"),
-    }
-}
-
-fn extract_libs(archive_path: &Path, dest_dir: &Path) {
-    if archive_path.extension().and_then(|e| e.to_str()) == Some("zip") {
-        let file = fs::File::open(archive_path).unwrap();
-        let mut zip = zip::ZipArchive::new(file).unwrap();
-        for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).unwrap();
-            let name = entry.name().replace('\\', "/");
-            let Some(rel) = name.trim_start_matches("./").strip_prefix("libs/") else {
-                continue;
-            };
-            if rel.is_empty() || entry.is_dir() {
-                continue;
-            }
-            let out = dest_dir.join(rel);
-            if let Some(parent) = out.parent() {
-                fs::create_dir_all(parent).unwrap();
-            }
-            io::copy(&mut entry, &mut fs::File::create(&out).unwrap()).unwrap();
-        }
-    } else {
-        let file = fs::File::open(archive_path).unwrap();
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-        for entry in tar.entries().unwrap() {
-            let mut entry = entry.unwrap();
-            let path = entry.path().unwrap().into_owned();
-            let normalized = path.to_string_lossy();
-            let Some(rel) = normalized.trim_start_matches("./").strip_prefix("libs/") else {
-                continue;
-            };
-            if rel.is_empty() {
-                continue;
-            }
-            let out = dest_dir.join(rel);
-            if let Some(parent) = out.parent() {
-                fs::create_dir_all(parent).unwrap();
-            }
-            entry.unpack(&out).unwrap();
-        }
-    }
 }
 
 fn download_if_missing(dest: &Path, url: &str) {

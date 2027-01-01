@@ -58,7 +58,7 @@ pub struct Error {
 
 impl Error {
     pub(crate) fn from_status(status: Status) -> Self {
-        let message = audiocpp_sys::try_lib()
+        let message = audiocpp_sys::loaded()
             .map(|api| cstr_to_string(unsafe { api.audiocpp_last_error() }))
             .unwrap_or_default();
         Self { status, message }
@@ -80,7 +80,7 @@ impl Error {
 }
 
 fn status_display(status: Status) -> String {
-    if let Some(api) = audiocpp_sys::try_lib() {
+    if let Some(api) = audiocpp_sys::loaded() {
         let s = cstr_to_string(unsafe { api.audiocpp_status_string(status.into()) });
         if !s.is_empty() {
             return s;

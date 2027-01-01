@@ -7,15 +7,13 @@ mod tests {
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
     use audiocpp::{
-        abi_version, build_version, clear_log_callback, init_from, is_initialized,
-        set_log_callback, task_from_spec_name, task_names, LogLevel, ModelConfig, OptionScope,
-        Registry, Request, Status, StreamInputKind, AUDIOCPP_ABI_VERSION_MAJOR,
-        AUDIOCPP_ABI_VERSION_MINOR, AUDIOCPP_ABI_VERSION_PATCH,
+        abi_version, build_version, clear_log_callback, set_log_callback, task_from_spec_name,
+        task_names, LogLevel, ModelConfig, OptionScope, Registry, Request, Status, StreamInputKind,
+        AUDIOCPP_ABI_VERSION_MAJOR, AUDIOCPP_ABI_VERSION_MINOR, AUDIOCPP_ABI_VERSION_PATCH,
     };
 
     #[test]
     fn version_and_task_vocabulary() {
-        ensure_initialized();
         let expected = (AUDIOCPP_ABI_VERSION_MAJOR << 16)
             | (AUDIOCPP_ABI_VERSION_MINOR << 8)
             | AUDIOCPP_ABI_VERSION_PATCH;
@@ -30,7 +28,6 @@ mod tests {
     #[test]
     fn log_callback_receives_errors_and_clears_cleanly() {
         let _guard = lock_runtime();
-        ensure_initialized();
         let mut reg = Registry::new().unwrap();
         let corrupt =
             std::env::temp_dir().join(format!("audiocpp_safe_corrupt_{}.gguf", std::process::id()));
@@ -201,7 +198,6 @@ mod tests {
     }
 
     fn load_silero() -> (Registry, audiocpp::Model) {
-        ensure_initialized();
         let mut reg = Registry::new().unwrap();
         let model = reg
             .load_model(
@@ -211,107 +207,6 @@ mod tests {
             )
             .unwrap();
         (reg, model)
-    }
-
-    fn ensure_initialized() {
-        if is_initialized() {
-            return;
-        }
-        let lib_path = ensure_test_library();
-        init_from(&lib_path).expect("failed to initialize audiocpp");
-    }
-
-    fn fixture_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("target")
-            .join("audiocpp-test-fixtures")
-            .join(UPSTREAM_TAG)
-    }
-
-    fn ensure_test_library() -> PathBuf {
-        if let Ok(custom) = std::env::var("MUSICGPT_AUDIOCPP_LIB") {
-            if !custom.is_empty() {
-                return PathBuf::from(custom);
-            }
-        }
-        let _guard = FIXTURES_LOCK.lock().unwrap();
-        let lib_dir = fixture_root().join("libs");
-        let lib_filename = if cfg!(target_os = "macos") {
-            "libaudiocpp.dylib"
-        } else if cfg!(target_os = "windows") {
-            "audiocpp.dll"
-        } else {
-            "libaudiocpp.so"
-        };
-        let lib_path = lib_dir.join(lib_filename);
-        let marker = lib_dir.join(".installed");
-        if marker.exists() && lib_path.exists() {
-            return lib_path;
-        }
-
-        let archive = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "audio-v0.9.9-lib-macos-arm64-metal.tar.gz",
-            ("macos", "x86_64") => "audio-v0.9.9-lib-macos-x64-cpu.tar.gz",
-            ("linux", "x86_64") => "audio-v0.9.9-lib-ubuntu-x64-cpu-portable.tar.gz",
-            ("linux", "aarch64") => "audio-v0.9.9-b583f2ff-lib-ubuntu-arm64-cpu-portable.tar.gz",
-            ("windows", "x86_64") => "audio-v0.9.9-lib-windows-x64-cpu-portable.zip",
-            (os, arch) => panic!("unsupported test target: {os}/{arch}"),
-        };
-        let url = format!(
-            "https://github.com/0xShug0/audio.cpp/releases/download/{UPSTREAM_TAG}/{archive}"
-        );
-        let _ = fs::remove_dir_all(&lib_dir);
-        fs::create_dir_all(&lib_dir).unwrap();
-
-        let archive_path = fixture_root().join(archive);
-        download_if_missing(&archive_path, &url);
-        extract_libs(&archive_path, &lib_dir);
-        let _ = fs::remove_file(&archive_path);
-        fs::write(&marker, &url).unwrap();
-        lib_path
-    }
-
-    fn extract_libs(archive_path: &Path, dest_dir: &Path) {
-        if archive_path.extension().and_then(|e| e.to_str()) == Some("zip") {
-            let file = fs::File::open(archive_path).unwrap();
-            let mut zip = zip::ZipArchive::new(file).unwrap();
-            for i in 0..zip.len() {
-                let mut entry = zip.by_index(i).unwrap();
-                let name = entry.name().replace('\\', "/");
-                let Some(rel) = name.trim_start_matches("./").strip_prefix("libs/") else {
-                    continue;
-                };
-                if rel.is_empty() || entry.is_dir() {
-                    continue;
-                }
-                let out = dest_dir.join(rel);
-                if let Some(parent) = out.parent() {
-                    fs::create_dir_all(parent).unwrap();
-                }
-                io::copy(&mut entry, &mut fs::File::create(&out).unwrap()).unwrap();
-            }
-        } else {
-            let file = fs::File::open(archive_path).unwrap();
-            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-            for entry in tar.entries().unwrap() {
-                let mut entry = entry.unwrap();
-                let path = entry.path().unwrap().into_owned();
-                let normalized = path.to_string_lossy();
-                let Some(rel) = normalized.trim_start_matches("./").strip_prefix("libs/") else {
-                    continue;
-                };
-                if rel.is_empty() {
-                    continue;
-                }
-                let out = dest_dir.join(rel);
-                if let Some(parent) = out.parent() {
-                    fs::create_dir_all(parent).unwrap();
-                }
-                entry.unpack(&out).unwrap();
-            }
-        }
     }
 
     fn fixtures() -> &'static Fixtures {

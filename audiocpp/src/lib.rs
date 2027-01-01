@@ -2,9 +2,6 @@
 //!
 //! Translates the raw `audio.cpp` C ABI into safe Rust types (`Result`, `Option`,
 //! slices, lifetimes, and closures) without adding opinionated workflows or policy.
-//!
-//! Call [`init_from`] once with the path to `libaudiocpp.{dylib,so,dll}` before
-//! invoking any runtime APIs.
 
 mod error;
 mod model;
@@ -21,7 +18,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::{Mutex, RwLock};
 
-use audiocpp_sys::{self, audiocpp_log_level, lib};
+use audiocpp_sys::{self, audiocpp_log_level, lib, AudiocppLib};
 
 pub use audiocpp_sys::{
     AUDIOCPP_ABI_VERSION_MAJOR, AUDIOCPP_ABI_VERSION_MINOR, AUDIOCPP_ABI_VERSION_PATCH,
@@ -66,44 +63,14 @@ impl From<audiocpp_log_level> for LogLevel {
     }
 }
 
-static INIT_LOCK: Mutex<()> = Mutex::new(());
-
-/// Loads `libaudiocpp` from `path`, verifies ABI major version compatibility, and
-/// initializes the process-global runtime.
+/// Explicitly loads `libaudiocpp` from `path`, overriding automatic discovery/download.
 ///
-/// Subsequent calls after successful initialization are no-ops.
+/// Subsequent calls after initialization are no-ops.
 pub fn init_from(path: impl AsRef<Path>) -> Result<()> {
-    if is_initialized() {
-        return Ok(());
-    }
-    let _guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if is_initialized() {
-        return Ok(());
-    }
-
-    let path = path.as_ref();
-    let loaded = unsafe { audiocpp_sys::load(path) }.map_err(|err| {
-        Error::load_failed(format!(
-            "failed to load audio.cpp library at {}: {err}",
-            path.display()
-        ))
-    })?;
-
-    let abi = unsafe { loaded.audiocpp_abi_version() };
-    let major = abi >> 16;
-    if major != AUDIOCPP_ABI_VERSION_MAJOR {
-        return Err(Error::load_failed(format!(
-            "incompatible audio.cpp ABI major version {major} (expected {AUDIOCPP_ABI_VERSION_MAJOR})"
-        )));
-    }
-
-    audiocpp_sys::set_global_lib(loaded);
+    let api = unsafe { audiocpp_sys::init_from(path.as_ref()) }
+        .map_err(|err| Error::load_failed(err.to_string()))?;
+    sync_log_callback(api);
     Ok(())
-}
-
-/// Returns `true` if [`init_from`] (or `audiocpp_sys::init_from`) has already loaded `libaudiocpp`.
-pub fn is_initialized() -> bool {
-    audiocpp_sys::try_lib().is_some()
 }
 
 /// Packed `(major << 16) | (minor << 8) | patch` C ABI version reported by `libaudiocpp`.
@@ -147,18 +114,35 @@ where
 {
     let _set_guard = LOG_SET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     *LOG_CALLBACK.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(callback));
-    unsafe {
-        lib().audiocpp_log_set(Some(log_trampoline), ptr::null_mut());
+    if let Some(api) = audiocpp_sys::loaded() {
+        unsafe {
+            api.audiocpp_log_set(Some(log_trampoline), ptr::null_mut());
+        }
     }
 }
 
 /// Clears the process-global `audio.cpp` log callback.
 pub fn clear_log_callback() {
     let _set_guard = LOG_SET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    unsafe {
-        lib().audiocpp_log_set(None, ptr::null_mut());
+    if let Some(api) = audiocpp_sys::loaded() {
+        unsafe {
+            api.audiocpp_log_set(None, ptr::null_mut());
+        }
     }
     *LOG_CALLBACK.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub(crate) fn sync_log_callback(api: &AudiocppLib) {
+    let _set_guard = LOG_SET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let has_cb = LOG_CALLBACK
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if has_cb {
+        unsafe {
+            api.audiocpp_log_set(Some(log_trampoline), ptr::null_mut());
+        }
+    }
 }
 
 unsafe extern "C" fn log_trampoline(
