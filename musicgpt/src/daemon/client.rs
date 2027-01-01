@@ -15,12 +15,14 @@ use crate::report::StageMetric;
 use crate::wav::AudioBuffer;
 
 use super::protocol::{
-    decode_pcm_f32_b64, read_endpoint, AskParams, DaemonConfig, DaemonError, DaemonStatus,
-    ExtractOutput, ExtractParams, GenerateParams, StreamEvent, UnloadRequest, UnloadResponse,
-    CONNECT_TIMEOUT, DEFAULT_KEEP_ALIVE_SECS, DEFAULT_LISTEN_ADDR, DEFAULT_MAX_LOADED_MODELS,
+    decode_pcm_f32_b64, is_daemon_locked, musicgpt_exe, read_endpoint, wait_for_lock_release,
+    AskParams, DaemonConfig, DaemonError, DaemonStatus, ExtractOutput, ExtractParams,
+    GenerateParams, StreamEvent, UnloadRequest, UnloadResponse, CONNECT_TIMEOUT,
+    DEFAULT_KEEP_ALIVE_SECS, DEFAULT_LISTEN_ADDR, DEFAULT_MAX_LOADED_MODELS,
 };
 
 const AUTO_SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// HTTP client connected to a running local `musicgpt` daemon.
 pub(crate) struct DaemonClient {
@@ -54,6 +56,24 @@ impl DaemonClient {
         if let Ok(client) = Self::connect(state_path) {
             return Ok((client, false));
         }
+
+        let deadline = Instant::now() + AUTO_SPAWN_TIMEOUT;
+        // Wait while another daemon holds the lock (starting up or shutting down)
+        // so we never spawn a duplicate on top of an active or draining process.
+        while is_daemon_locked(state_path) {
+            if let Ok(client) = Self::connect(state_path) {
+                return Ok((client, false));
+            }
+            if Instant::now() >= deadline {
+                return Err(DaemonError::StartTimeout(state_path.to_path_buf()));
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        if let Ok(client) = Self::connect(state_path) {
+            return Ok((client, false));
+        }
+
         spawn_background_daemon(&DaemonConfig {
             home_dir: home_dir.to_path_buf(),
             state_path: state_path.to_path_buf(),
@@ -63,7 +83,32 @@ impl DaemonClient {
             idle_exit: Some(Duration::from_secs(DEFAULT_KEEP_ALIVE_SECS + 60)),
             verbose: false,
         })?;
-        Ok((wait_for_daemon(state_path, AUTO_SPAWN_TIMEOUT)?, true))
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_secs(1));
+        Ok((wait_for_daemon(state_path, remaining)?, true))
+    }
+
+    /// Stops the running daemon (if any) and waits until it releases its lockfile.
+    /// Returns `Ok(true)` if a daemon was stopped, or `Ok(false)` if none was running.
+    pub(crate) fn stop(state_path: &Path) -> Result<bool, DaemonError> {
+        match Self::connect(state_path) {
+            Ok(client) => {
+                client.shutdown()?;
+                wait_for_lock_release(state_path, STOP_TIMEOUT)?;
+                Ok(true)
+            }
+            Err(DaemonError::NotRunning(_)) => {
+                if is_daemon_locked(state_path) {
+                    wait_for_lock_release(state_path, STOP_TIMEOUT)?;
+                    Ok(true)
+                } else {
+                    let _ = std::fs::remove_file(state_path);
+                    Ok(false)
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub(crate) fn base_url(&self) -> &str {
@@ -268,9 +313,9 @@ fn next_stream_event<R: BufRead>(
     Ok(None)
 }
 
-/// Spawns a detached background daemon using the current `musicgpt` executable.
+/// Spawns a detached background daemon using the resolved `musicgpt` executable.
 pub(crate) fn spawn_background_daemon(config: &DaemonConfig) -> Result<(), DaemonError> {
-    let exe = std::env::current_exe()?;
+    let exe = musicgpt_exe()?;
     let mut cmd = Command::new(exe);
     cmd.args([
         "--home",

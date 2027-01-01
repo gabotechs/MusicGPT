@@ -1,8 +1,12 @@
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, OpenOptions};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     use insta::assert_snapshot;
+    use musicgpt::RunOutcome;
     use tempfile::TempDir;
 
     use crate::common::{run_cli, snapshot_settings, TestDaemon};
@@ -124,5 +128,126 @@ mod tests {
         ");
 
         daemon.stop();
+    }
+
+    #[test]
+    fn rejects_second_daemon_while_lock_is_held_even_without_socket() {
+        let tmp = TempDir::new().unwrap();
+        let _guard = snapshot_settings(tmp.path()).bind_to_scope();
+
+        // Simulate a daemon whose TCP listener already closed while its worker is
+        // still shutting down: daemon.lock is held, but daemon.json is unreachable.
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(tmp.path().join("daemon.lock"))
+            .unwrap();
+        lock_file.try_lock().unwrap();
+        fs::write(
+            tmp.path().join("daemon.json"),
+            r#"{"pid":999999,"addr":"127.0.0.1:1"}"#,
+        )
+        .unwrap();
+
+        let fg_err = run_cli(tmp.path(), &["daemon", "start", "--foreground"]).unwrap_err();
+        assert_snapshot!(fg_err, @"daemon is already running at 127.0.0.1:<PORT>");
+
+        let bg_err = run_cli(tmp.path(), &["daemon", "start"]).unwrap_err();
+        assert_snapshot!(bg_err, @"daemon is already running at <HOME>/daemon.json");
+
+        // Once the lock is released, a fresh daemon takes over cleanly.
+        drop(lock_file);
+        let (daemon, status) = TestDaemon::start(tmp.path(), &["--keep-alive", "0"]);
+        assert!(matches!(
+            status.outcome,
+            RunOutcome::DaemonStatus(s) if s.running
+        ));
+        daemon.stop();
+    }
+
+    #[test]
+    fn concurrent_foreground_starts_allow_only_one_daemon() {
+        let tmp = TempDir::new().unwrap();
+        let barrier = Arc::new(Barrier::new(4));
+
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let home = tmp.path().to_path_buf();
+                let b = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    b.wait();
+                    run_cli(&home, &["daemon", "start", "--foreground"]).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+
+        // Wait until the single winning daemon is accepting requests, then stop it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let report = run_cli(tmp.path(), &["daemon", "status"]).unwrap();
+            if matches!(report.outcome, RunOutcome::DaemonStatus(s) if s.running) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "winning daemon never started");
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let stopped = run_cli(tmp.path(), &["daemon", "stop"]).unwrap();
+        assert!(matches!(
+            stopped.outcome,
+            RunOutcome::DaemonStopped(s) if s.was_running
+        ));
+
+        let mut winners = 0usize;
+        let mut rejected = 0usize;
+        for h in handles {
+            match h.join().unwrap() {
+                Ok(_) => winners += 1,
+                Err(msg) => {
+                    assert!(
+                        msg.contains("daemon is already running"),
+                        "unexpected error from losing daemon: {msg}"
+                    );
+                    rejected += 1;
+                }
+            }
+        }
+        assert_eq!(winners, 1);
+        assert_eq!(rejected, 3);
+    }
+
+    #[test]
+    fn background_start_and_sync_stop_release_lock_before_returning() {
+        let tmp = TempDir::new().unwrap();
+        let _guard = snapshot_settings(tmp.path()).bind_to_scope();
+
+        let started = run_cli(tmp.path(), &["daemon", "start", "--keep-alive", "0"]).unwrap();
+        assert!(matches!(
+            started.outcome,
+            RunOutcome::DaemonStarted(ref s) if !s.foreground
+        ));
+
+        let dup_err = run_cli(tmp.path(), &["daemon", "start"]).unwrap_err();
+        assert_snapshot!(dup_err, @"daemon is already running at 127.0.0.1:<PORT>");
+
+        let stopped = run_cli(tmp.path(), &["daemon", "stop"]).unwrap();
+        assert!(matches!(
+            stopped.outcome,
+            RunOutcome::DaemonStopped(ref s) if s.was_running
+        ));
+
+        // Synchronous stop guarantees the daemon has finished exiting and released
+        // both daemon.json and daemon.lock before returning.
+        assert!(!tmp.path().join("daemon.json").exists());
+        let lock_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(tmp.path().join("daemon.lock"))
+            .unwrap();
+        lock_file
+            .try_lock()
+            .expect("daemon.lock should be unlocked immediately after daemon stop");
     }
 }

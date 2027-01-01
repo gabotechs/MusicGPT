@@ -1,8 +1,10 @@
-use std::fs::{self, File};
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Cursor};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -169,6 +171,8 @@ pub(crate) enum DaemonError {
     NotRunning(PathBuf),
     #[error("timed out waiting for daemon to start ({})", .0.display())]
     StartTimeout(PathBuf),
+    #[error("timed out waiting for daemon to stop ({})", .0.display())]
+    StopTimeout(PathBuf),
     #[error("failed to initialize daemon worker: {0}")]
     Init(String),
     #[error("daemon protocol error: {0}")]
@@ -179,6 +183,96 @@ pub(crate) enum DaemonError {
     Http(#[from] reqwest::Error),
     #[error("i/o error: {0}")]
     Io(#[from] io::Error),
+}
+
+/// Exclusive OS advisory file lock held for the full lifetime of a daemon process.
+///
+/// The lock file (`<state>.lock`) is intentionally never unlinked so concurrent
+/// processes always contend on the same inode.
+pub(super) struct DaemonLock {
+    _file: File,
+}
+
+impl DaemonLock {
+    /// Non-blocking exclusive lock acquisition for `state_path`.
+    /// Returns `Ok(None)` if another daemon process already holds the lock.
+    pub(super) fn try_acquire(state_path: &Path) -> io::Result<Option<Self>> {
+        let lock_path = lock_path_for(state_path);
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)?;
+        // Retry briefly so a concurrent client's transient `is_daemon_locked`
+        // probe cannot cause a spurious startup failure.
+        for attempt in 0..4 {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Self { _file: file })),
+                Err(TryLockError::WouldBlock) if attempt < 3 => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(err)) => return Err(err),
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn lock_path_for(state_path: &Path) -> PathBuf {
+    state_path.with_extension("lock")
+}
+
+/// Returns `true` if another daemon process currently holds the exclusive lock for `state_path`.
+pub(crate) fn is_daemon_locked(state_path: &Path) -> bool {
+    let lock_path = lock_path_for(state_path);
+    let Ok(file) = OpenOptions::new().read(true).open(&lock_path) else {
+        return false;
+    };
+    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
+}
+
+/// Waits until the daemon lock for `state_path` is released.
+pub(super) fn wait_for_lock_release(
+    state_path: &Path,
+    timeout: Duration,
+) -> Result<(), DaemonError> {
+    let deadline = Instant::now() + timeout;
+    while is_daemon_locked(state_path) {
+        if Instant::now() >= deadline {
+            return Err(DaemonError::StopTimeout(state_path.to_path_buf()));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// Resolves the `musicgpt` binary path for spawning background daemons and worker subprocesses.
+///
+/// Normally this is `current_exe()`, but when invoked via the library from a Cargo
+/// integration test binary under `target/<profile>/deps/`, falls back to the built
+/// `musicgpt` executable so subprocess spawning works identically in tests.
+pub(super) fn musicgpt_exe() -> io::Result<PathBuf> {
+    if let Some(bin) = std::env::var_os("CARGO_BIN_EXE_musicgpt") {
+        let path = PathBuf::from(bin);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    let exe = std::env::current_exe()?;
+    if exe.parent().and_then(Path::file_name) == Some(OsStr::new("deps")) {
+        if let Some(target_dir) = exe.parent().and_then(Path::parent) {
+            let candidate = target_dir.join(format!("musicgpt{}", std::env::consts::EXE_SUFFIX));
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Ok(exe)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +354,8 @@ pub(super) fn decode_pcm_f32_b64(b64: &str) -> Result<Vec<f32>, DaemonError> {
 
 #[cfg(test)]
 mod tests {
+    use tempfile::TempDir;
+
     use super::*;
 
     #[test]
@@ -270,5 +366,26 @@ mod tests {
 
         assert!(decode_pcm_f32_b64("!!!not-base64!!!").is_err());
         assert!(decode_pcm_f32_b64(&BASE64.encode([1u8, 2, 3])).is_err());
+    }
+
+    #[test]
+    fn daemon_lock_enforces_mutual_exclusion_and_releases_on_drop() {
+        let tmp = TempDir::new().unwrap();
+        let state_path = tmp.path().join("daemon.json");
+
+        assert!(!is_daemon_locked(&state_path));
+
+        let lock = DaemonLock::try_acquire(&state_path)
+            .unwrap()
+            .expect("first lock acquisition should succeed");
+        assert!(is_daemon_locked(&state_path));
+        assert!(
+            DaemonLock::try_acquire(&state_path).unwrap().is_none(),
+            "second lock acquisition must fail while first lock is held"
+        );
+
+        drop(lock);
+        assert!(!is_daemon_locked(&state_path));
+        assert!(DaemonLock::try_acquire(&state_path).unwrap().is_some());
     }
 }

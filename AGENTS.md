@@ -28,6 +28,9 @@ This repository is organized as a Cargo workspace:
 - Keep visibility as narrow as possible: default to private, use `pub(super)`
   or `pub(crate)` for internal seams, and never mark internals `pub` just to
   test them.
+- Never suppress clippy lints or compiler warnings with `#[allow(...)]` (such
+  as `#[allow(clippy::...)]`); refactor the code to fix the underlying issue
+  instead.
 - Do not add comments that merely restate what is obvious in the code. Comment
   only non-obvious invariants, lifetimes, or FFI safety contracts.
 - Do not reinvent the wheel. `audiocpp-sys` is strictly a plumbing layer on top of
