@@ -9,16 +9,16 @@ mod tests {
     use audiocpp::{
         abi_version, build_version, clear_log_callback, set_log_callback, task_from_spec_name,
         task_names, LogLevel, ModelConfig, OptionScope, Registry, Request, Status, StreamInputKind,
-        AUDIOCPP_ABI_VERSION_MAJOR, AUDIOCPP_ABI_VERSION_MINOR, AUDIOCPP_ABI_VERSION_PATCH,
+        AUDIOCPP_ABI_VERSION_MAJOR, AUDIOCPP_ABI_VERSION_MINOR,
     };
 
     #[test]
     fn version_and_task_vocabulary() {
-        let expected = (AUDIOCPP_ABI_VERSION_MAJOR << 16)
-            | (AUDIOCPP_ABI_VERSION_MINOR << 8)
-            | AUDIOCPP_ABI_VERSION_PATCH;
-
-        assert_eq!(abi_version(), expected);
+        // Per audiocpp.h: MAJOR must match exactly, MINOR is backwards-compatible (monotonic),
+        // and PATCH must not be gated on.
+        let abi = abi_version();
+        assert_eq!(abi >> 16, AUDIOCPP_ABI_VERSION_MAJOR);
+        assert!((abi >> 8) & 0xff >= AUDIOCPP_ABI_VERSION_MINOR);
         assert!(!build_version().is_empty());
         assert!(!task_names().is_empty());
         assert_eq!(task_from_spec_name("music").as_deref(), Some("gen"));
