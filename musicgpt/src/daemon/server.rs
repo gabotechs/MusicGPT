@@ -20,6 +20,7 @@ use tokio::sync::{mpsc as tokio_mpsc, oneshot, watch};
 
 use crate::model_manager::ModelId;
 
+use super::memory::current_process_memory;
 use super::protocol::{
     read_endpoint, AskParams, DaemonConfig, DaemonEndpoint, DaemonError, DaemonLock, DaemonStatus,
     ExtractParams, GenerateParams, StreamEvent, UnloadRequest, UnloadResponse,
@@ -125,14 +126,18 @@ async fn serve_daemon(config: DaemonConfig, lock: DaemonLock) -> Result<DaemonSt
     let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
+    let initial_mem = current_process_memory();
     let state = Arc::new(ServerState {
         started_at: Instant::now(),
         status: Mutex::new(DaemonStatus {
             pid: std::process::id(),
             addr: addr.to_string(),
             uptime_secs: 0,
+            memory_bytes: initial_mem.map(|m| m.resident_bytes),
+            peak_memory_bytes: initial_mem.map(|m| m.peak_bytes),
             max_loaded_models: max_models,
             keep_alive_secs: config.keep_alive.map(|d| d.as_secs()),
+            idle_exit_secs: config.idle_exit.map(|d| d.as_secs()),
             busy_model: None,
             loaded_models: Vec::new(),
         }),
@@ -165,6 +170,7 @@ async fn serve_daemon(config: DaemonConfig, lock: DaemonLock) -> Result<DaemonSt
                     handle_inference_job(
                         &mut worker,
                         &worker_state.status,
+                        keep_alive,
                         task,
                         sender,
                         daemon_verbose,
@@ -173,7 +179,8 @@ async fn serve_daemon(config: DaemonConfig, lock: DaemonLock) -> Result<DaemonSt
                 }
                 Ok(WorkerJob::Unload { model, reply }) => {
                     let count = worker.unload(model);
-                    worker_state.status.lock().unwrap().loaded_models = worker.loaded_models();
+                    worker_state.status.lock().unwrap().loaded_models =
+                        worker.loaded_models(keep_alive);
                     let _ = reply.send(count);
                     last_activity = Instant::now();
                 }
@@ -182,7 +189,7 @@ async fn serve_daemon(config: DaemonConfig, lock: DaemonLock) -> Result<DaemonSt
                     if let Some(ttl) = keep_alive {
                         worker.evict_idle(ttl);
                     }
-                    let loaded = worker.loaded_models();
+                    let loaded = worker.loaded_models(keep_alive);
                     let is_empty = loaded.is_empty();
                     worker_state.status.lock().unwrap().loaded_models = loaded;
                     if let Some(exit_after) = idle_exit {
@@ -224,14 +231,21 @@ async fn serve_daemon(config: DaemonConfig, lock: DaemonLock) -> Result<DaemonSt
     let _ = worker_thread.join();
     serve_res.map_err(DaemonError::Io)?;
     let mut final_status = state.status.lock().unwrap().clone();
-    final_status.uptime_secs = state.started_at.elapsed().as_secs();
+    refresh_live_status(&mut final_status, state.started_at);
     Ok(final_status)
 }
 
 async fn handle_status(State(state): State<Arc<ServerState>>) -> Json<DaemonStatus> {
     let mut snap = state.status.lock().unwrap().clone();
-    snap.uptime_secs = state.started_at.elapsed().as_secs();
+    refresh_live_status(&mut snap, state.started_at);
     Json(snap)
+}
+
+fn refresh_live_status(status: &mut DaemonStatus, started_at: Instant) {
+    status.uptime_secs = started_at.elapsed().as_secs();
+    let mem = current_process_memory();
+    status.memory_bytes = mem.map(|m| m.resident_bytes);
+    status.peak_memory_bytes = mem.map(|m| m.peak_bytes);
 }
 
 async fn handle_unload(
@@ -305,6 +319,7 @@ fn stream_inference_task(state: &ServerState, task: InferenceTask) -> Response {
 fn handle_inference_job(
     worker: &mut Worker,
     status: &Mutex<DaemonStatus>,
+    keep_alive: Option<Duration>,
     task: InferenceTask,
     sender: EventSender,
     daemon_verbose: bool,
@@ -328,7 +343,7 @@ fn handle_inference_job(
 
     let mut snap = status.lock().unwrap();
     snap.busy_model = None;
-    snap.loaded_models = worker.loaded_models();
+    snap.loaded_models = worker.loaded_models(keep_alive);
 }
 
 fn configure_audiocpp_logging(verbose: bool) {

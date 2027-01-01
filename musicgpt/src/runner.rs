@@ -16,8 +16,9 @@ use crate::daemon::{
 };
 use crate::model_manager::{ModelId, ModelKind, ModelManager};
 use crate::report::{
-    format_keep_alive, AskOutcome, DaemonStartedOutcome, DaemonStatusOutcome, DaemonStoppedOutcome,
-    DaemonUnloadedOutcome, ExtractOutcome, GenerateOutcome, LoadedModelMetric, ModelDefaultOutcome,
+    format_bytes, format_keep_alive, format_memory_summary, AskOutcome, DaemonStartedOutcome,
+    DaemonStatusOutcome, DaemonStoppedOutcome, DaemonUnloadedOutcome, ExtractOutcome,
+    GenerateOutcome, LoadedModelMetric, LoadedSessionMetric, ModelDefaultOutcome,
     ModelsListedOutcome, RunOutcome, RunReport, StageMetric,
 };
 use crate::wav::{write_wav, StreamingWavWriter, WavError};
@@ -273,45 +274,80 @@ fn run_daemon_command(
                         "Daemon running (pid {}, uptime {}s, addr {})",
                         status.pid, status.uptime_secs, status.addr
                     );
+                    if let Some(mem) = status.memory_bytes {
+                        println!(
+                            "  Memory:     {}",
+                            format_memory_summary(mem, status.peak_memory_bytes)
+                        );
+                    }
+                    let mut policy =
+                        format!("keep-alive: {}", format_keep_alive(status.keep_alive_secs));
+                    if let Some(idle_exit) = status.idle_exit_secs {
+                        policy.push_str(&format!(", idle-exit: {idle_exit}s"));
+                    }
                     println!(
-                        "  Slots:      {}/{} models loaded (keep-alive: {})",
+                        "  Slots:      {}/{} models loaded ({policy})",
                         status.loaded_models.len(),
                         status.max_loaded_models,
-                        format_keep_alive(status.keep_alive_secs)
                     );
                     if let Some(busy) = status.busy_model {
                         println!("  Active job: {busy}");
                     }
-                    if status.loaded_models.is_empty() {
+                    let loaded_models: Vec<LoadedModelMetric> = status
+                        .loaded_models
+                        .into_iter()
+                        .map(|m| LoadedModelMetric {
+                            model: m.model.to_string(),
+                            file_bytes: m.file_bytes,
+                            memory_bytes: m.memory_bytes,
+                            sessions: m
+                                .sessions
+                                .into_iter()
+                                .map(|s| LoadedSessionMetric {
+                                    task: s.task,
+                                    mode: s.mode,
+                                    backend: s.backend,
+                                    device: s.device,
+                                    low_mem: s.low_mem,
+                                })
+                                .collect(),
+                            loaded_secs: m.loaded_secs,
+                            idle_secs: m.idle_secs,
+                            expires_in_secs: m.expires_in_secs,
+                        })
+                        .collect();
+                    if loaded_models.is_empty() {
                         println!("  Loaded:     (none)");
                     } else {
                         println!("  Loaded:");
-                        for m in &status.loaded_models {
-                            println!(
-                                "    - {} ({} session{}, idle {}s)",
-                                m.model,
-                                m.sessions,
-                                if m.sessions == 1 { "" } else { "s" },
-                                m.idle_secs
-                            );
+                        for m in &loaded_models {
+                            let mut parts = Vec::new();
+                            if let Some(mem) = m.memory_bytes {
+                                parts.push(format!("{} RAM", format_bytes(mem)));
+                            }
+                            parts.push(format!("{} file", format_bytes(m.file_bytes)));
+                            parts.push(format!("loaded {}s", m.loaded_secs));
+                            parts.push(format!("idle {}s", m.idle_secs));
+                            if let Some(rem) = m.expires_in_secs {
+                                parts.push(format!("expires in {rem}s"));
+                            }
+                            println!("    - {} ({})", m.model, parts.join(", "));
+                            for s in &m.sessions {
+                                println!("        session: {s}");
+                            }
                         }
                     }
                     Ok(RunOutcome::DaemonStatus(DaemonStatusOutcome {
                         running: true,
                         pid: Some(status.pid),
                         addr: Some(status.addr),
+                        memory_bytes: status.memory_bytes,
+                        peak_memory_bytes: status.peak_memory_bytes,
                         max_loaded_models: Some(status.max_loaded_models),
                         keep_alive_secs: status.keep_alive_secs,
+                        idle_exit_secs: status.idle_exit_secs,
                         busy_model: status.busy_model.map(|m| m.to_string()),
-                        loaded_models: status
-                            .loaded_models
-                            .into_iter()
-                            .map(|m| LoadedModelMetric {
-                                model: m.model.to_string(),
-                                sessions: m.sessions,
-                                idle_secs: m.idle_secs,
-                            })
-                            .collect(),
+                        loaded_models,
                     }))
                 }
                 Err(DaemonError::NotRunning(_)) => {
@@ -321,8 +357,11 @@ fn run_daemon_command(
                         running: false,
                         pid: None,
                         addr: None,
+                        memory_bytes: None,
+                        peak_memory_bytes: None,
                         max_loaded_models: None,
                         keep_alive_secs: None,
+                        idle_exit_secs: None,
                         busy_model: None,
                         loaded_models: Vec::new(),
                     }))

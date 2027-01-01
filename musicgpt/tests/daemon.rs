@@ -36,16 +36,38 @@ mod tests {
         total: <DURATION>
         ");
 
-        let (daemon, status) =
-            TestDaemon::start(tmp.path(), &["--max-models", "2", "--keep-alive", "120"]);
+        let (daemon, status) = TestDaemon::start(
+            tmp.path(),
+            &[
+                "--max-models",
+                "2",
+                "--keep-alive",
+                "120",
+                "--idle-exit",
+                "600",
+            ],
+        );
+        if let RunOutcome::DaemonStatus(ref s) = status.outcome {
+            let mem = s.memory_bytes.expect("daemon should report memory_bytes");
+            let peak = s
+                .peak_memory_bytes
+                .expect("daemon should report peak_memory_bytes");
+            assert!(mem > 0, "expected positive memory_bytes");
+            assert!(peak >= mem, "expected peak ({peak}) >= resident ({mem})");
+            assert_eq!(s.idle_exit_secs, Some(600));
+        } else {
+            panic!("expected DaemonStatus outcome");
+        }
         assert_snapshot!(status, @"
         outcome:
           daemon.status
             running: true
             pid: <PID>
             addr: 127.0.0.1:<PORT>
+            memory: <MEM> (peak <MEM>)
             slots: 0/2
             keep_alive: 120s
+            idle_exit: 600s
             loaded: (none)
         stages:
           - daemon.status (<DURATION>) [127.0.0.1:<PORT>]
@@ -119,6 +141,7 @@ mod tests {
             running: true
             pid: <PID>
             addr: 127.0.0.1:<PORT>
+            memory: <MEM> (peak <MEM>)
             slots: 0/1
             keep_alive: forever
             loaded: (none)

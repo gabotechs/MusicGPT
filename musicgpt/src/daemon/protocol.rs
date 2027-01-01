@@ -114,12 +114,30 @@ pub(crate) struct ExtractOutput {
     pub(crate) residual: Option<AudioBuffer>,
 }
 
+/// Summary of a cached execution session attached to a resident model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LoadedSessionInfo {
+    pub(crate) task: String,
+    pub(crate) mode: String,
+    pub(crate) backend: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) device: Option<String>,
+    #[serde(default)]
+    pub(crate) low_mem: bool,
+}
+
 /// Summary of a model currently resident in the daemon cache.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LoadedModelInfo {
     pub(crate) model: ModelId,
-    pub(crate) sessions: usize,
+    pub(crate) file_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) memory_bytes: Option<u64>,
+    pub(crate) sessions: Vec<LoadedSessionInfo>,
+    pub(crate) loaded_secs: u64,
     pub(crate) idle_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expires_in_secs: Option<u64>,
 }
 
 /// Resolves the active daemon state file (`<home>/daemon.json`), honoring
@@ -156,8 +174,14 @@ pub(crate) struct DaemonStatus {
     pub(crate) pid: u32,
     pub(crate) addr: String,
     pub(crate) uptime_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) peak_memory_bytes: Option<u64>,
     pub(crate) max_loaded_models: usize,
     pub(crate) keep_alive_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) idle_exit_secs: Option<u64>,
     pub(crate) busy_model: Option<ModelId>,
     pub(crate) loaded_models: Vec<LoadedModelInfo>,
 }

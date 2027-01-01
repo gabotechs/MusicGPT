@@ -15,9 +15,10 @@ use tokio::sync::mpsc as tokio_mpsc;
 use crate::cli::{Backend, TimeAnchor};
 use crate::model_manager::{ModelId, ModelKind, ModelManager};
 
+use super::memory::{apply_memory_delta, current_process_memory};
 use super::protocol::{
     encode_pcm_f32_b64, AskParams, AudioSource, ExtractParams, GenerateParams, LoadedModelInfo,
-    StreamEvent,
+    LoadedSessionInfo, StreamEvent,
 };
 
 #[derive(Clone)]
@@ -99,11 +100,19 @@ struct SessionKey {
     low_mem: bool,
 }
 
+struct CachedSession {
+    session: Session,
+    info: LoadedSessionInfo,
+}
+
 struct LoadedSlot {
     id: ModelId,
+    file_bytes: u64,
+    memory_bytes: Option<u64>,
     // Drop sessions before their parent model so backend buffers release first.
-    sessions: HashMap<SessionKey, Session>,
+    sessions: HashMap<SessionKey, CachedSession>,
     model: Model,
+    loaded_at: Instant,
     last_used: Instant,
 }
 
@@ -129,14 +138,29 @@ impl Worker {
         })
     }
 
-    pub(super) fn loaded_models(&self) -> Vec<LoadedModelInfo> {
+    pub(super) fn loaded_models(&self, keep_alive: Option<Duration>) -> Vec<LoadedModelInfo> {
         let now = Instant::now();
         self.slots
             .iter()
-            .map(|slot| LoadedModelInfo {
-                model: slot.id,
-                sessions: slot.sessions.len(),
-                idle_secs: now.saturating_duration_since(slot.last_used).as_secs(),
+            .map(|slot| {
+                let loaded_secs = now.saturating_duration_since(slot.loaded_at).as_secs();
+                let idle_secs = now.saturating_duration_since(slot.last_used).as_secs();
+                let expires_in_secs = keep_alive.map(|ttl| ttl.as_secs().saturating_sub(idle_secs));
+                let mut sessions: Vec<LoadedSessionInfo> =
+                    slot.sessions.values().map(|s| s.info.clone()).collect();
+                sessions.sort_by(|a, b| {
+                    (&a.task, &a.mode, &a.backend, a.low_mem)
+                        .cmp(&(&b.task, &b.mode, &b.backend, b.low_mem))
+                });
+                LoadedModelInfo {
+                    model: slot.id,
+                    file_bytes: slot.file_bytes,
+                    memory_bytes: slot.memory_bytes,
+                    sessions,
+                    loaded_secs,
+                    idle_secs,
+                    expires_in_secs,
+                }
             })
             .collect()
     }
@@ -384,17 +408,26 @@ impl Worker {
             Some(reg) => reg,
             None => self.registry.insert(Registry::new()?),
         };
+        let file_bytes = std::fs::metadata(&model_path)
+            .map(|m| m.len())
+            .unwrap_or(model_id.spec().approx_bytes);
+        let mem_before = current_process_memory().map(|m| m.resident_bytes);
         let model = registry.load_model(
             &model_path,
             Some(&ModelConfig::with_family(model_id.spec().audiocpp_family)),
             None,
         )?;
+        let mem_after = current_process_memory().map(|m| m.resident_bytes);
         sender.metric("model.load", t0.elapsed(), Some(model_id.to_string()));
+        let now = Instant::now();
         self.slots.push(LoadedSlot {
             id: model_id,
+            file_bytes,
+            memory_bytes: apply_memory_delta(None, mem_before, mem_after),
             sessions: HashMap::new(),
             model,
-            last_used: Instant::now(),
+            loaded_at: now,
+            last_used: now,
         });
         Ok(self.slots.len() - 1)
     }
@@ -409,6 +442,7 @@ impl Worker {
         let threads = self.threads;
         let slot = &mut self.slots[slot_idx];
         slot.last_used = Instant::now();
+        let mem_before = current_process_memory().map(|m| m.resident_bytes);
         if !slot.sessions.contains_key(&key) {
             sender.log(&format!(
                 "Initializing {} session ({}/{})...",
@@ -418,22 +452,25 @@ impl Worker {
             ));
             let t0 = Instant::now();
             let session = build_session(&slot.model, slot.id, key, threads)?;
+            let info = session_info(key, &session);
             sender.metric(
                 "session.init",
                 t0.elapsed(),
                 Some(format!("{}/{}", key.backend.as_str(), key.mode)),
             );
-            slot.sessions.insert(key, session);
+            slot.sessions.insert(key, CachedSession { session, info });
         } else {
             sender.metric("session.init", Duration::ZERO, Some("cache hit".into()));
         }
-        let res = f(slot.sessions.get_mut(&key).unwrap());
+        let res = f(&mut slot.sessions.get_mut(&key).unwrap().session);
         slot.last_used = Instant::now();
         if res.is_err() {
             // Drop a failed session so the next request starts from clean backend state
             // without reloading the model weights.
             slot.sessions.remove(&key);
         }
+        let mem_after = current_process_memory().map(|m| m.resident_bytes);
+        slot.memory_bytes = apply_memory_delta(slot.memory_bytes, mem_before, mem_after);
         res
     }
 }
@@ -506,6 +543,35 @@ fn build_session(
         }
     }
     builder.build()
+}
+
+fn session_info(key: SessionKey, session: &Session) -> LoadedSessionInfo {
+    match session.backend() {
+        Ok(info) => {
+            let backend = if info.backend.is_empty() {
+                key.backend.as_str().to_string()
+            } else {
+                info.backend
+            };
+            let device = (!info.device_name.is_empty()
+                && !info.device_name.eq_ignore_ascii_case(&backend))
+            .then_some(info.device_name);
+            LoadedSessionInfo {
+                task: key.task.to_string(),
+                mode: key.mode.to_string(),
+                backend,
+                device,
+                low_mem: key.low_mem,
+            }
+        }
+        Err(_) => LoadedSessionInfo {
+            task: key.task.to_string(),
+            mode: key.mode.to_string(),
+            backend: key.backend.as_str().to_string(),
+            device: None,
+            low_mem: key.low_mem,
+        },
+    }
 }
 
 fn find_named_audio<'a>(

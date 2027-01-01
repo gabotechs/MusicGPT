@@ -90,6 +90,7 @@ mod tests {
             running: true
             pid: <PID>
             addr: 127.0.0.1:<PORT>
+            memory: <MEM> (peak <MEM>)
             slots: 0/1
             keep_alive: forever
             loaded: (none)
