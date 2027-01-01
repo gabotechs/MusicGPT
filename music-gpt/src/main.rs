@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,9 @@ use audiocpp::{
     StreamOutputKind,
 };
 use clap::Parser;
-use music_gpt::cli::{Args, AudioInput, OutputTarget};
+use dialoguer::Select;
+use music_gpt::cli::{Args, AudioInput, Command, ModelsAction, OutputTarget};
+use music_gpt::config::Config;
 use music_gpt::model_manager::{ModelId, ModelManager};
 use music_gpt::wav::{read_wav, write_wav, StreamingWavWriter, WavError};
 
@@ -26,6 +28,18 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(Command::Models { action }) = &args.command {
+        return run_models(action.as_ref());
+    }
+
+    let prompt = args
+        .prompt
+        .as_deref()
+        .ok_or("a <PROMPT> or subcommand is required (try `musicgpt --help` or `musicgpt models`)")?;
+
+    let config = Config::load()?;
+    let model_id = config.effective_model(args.model);
+
     if args.verbose {
         audiocpp::set_log_callback(|level, msg| {
             eprintln!("[audiocpp {level:?}] {}", msg.trim_end());
@@ -35,12 +49,12 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let manager = ModelManager::new()?;
-    let spec = args.model.spec();
-    if !manager.is_installed(args.model) {
+    let spec = model_id.spec();
+    if !manager.is_installed(model_id) {
         eprintln!("Downloading {}...", spec.display_name);
     }
     let last_bucket = AtomicU64::new(0);
-    let model_path = manager.download(args.model, false, move |p| {
+    let model_path = manager.download(model_id, false, move |p| {
         let bucket = p.downloaded_bytes / (100 * 1024 * 1024);
         if bucket > last_bucket.fetch_max(bucket, Ordering::Relaxed) {
             if p.total_bytes > 0 {
@@ -66,7 +80,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let mut req = Request::new();
-    req.set_text(&args.prompt, None)?
+    req.set_text(prompt, None)?
         .set_option("duration_sec", &args.secs.to_string())?;
     if let Some(lyrics) = args.lyrics.as_deref() {
         req.set_option("lyrics", lyrics)?;
@@ -80,7 +94,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             AudioInput::File(path) => read_wav(BufReader::new(File::open(path)?))?,
         };
         req.set_audio(&buf.samples, buf.sample_rate as i32, buf.channels as i32)?;
-        match args.model {
+        match model_id {
             ModelId::StableAudio3Small | ModelId::StableAudio3Medium => {
                 req.set_option("audio_input_kind", "init_audio")?
                     .set_option("init_noise_level", &args.strength.to_string())?;
@@ -93,17 +107,107 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if model.supports("gen", "streaming") {
-        if args.model == ModelId::AceMusicV1Flash {
+        if model_id == ModelId::AceMusicV1Flash {
             req.set_option("stream_chunk_policy", "grow")?;
         }
-        run_streaming(&model, args, threads, &req)
+        run_streaming(&model, model_id, args, threads, &req)
     } else {
-        run_offline(&model, args, threads, &req)
+        run_offline(&model, model_id, args, threads, &req)
     }
+}
+
+fn run_models(action: Option<&ModelsAction>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = Config::load()?;
+    let manager = ModelManager::new()?;
+    let current = config.effective_model(None);
+
+    match action {
+        None | Some(ModelsAction::List) => {
+            println!(
+                "Models ({}, config: {}):\n",
+                manager.models_dir().display(),
+                Config::default_path()?.display()
+            );
+            for &id in ModelId::ALL {
+                let spec = id.spec();
+                let marker = if id == current { "*" } else { " " };
+                let size_gb = spec.approx_bytes as f64 / 1e9;
+                let mut tags = Vec::new();
+                if id == current {
+                    tags.push("default");
+                }
+                if manager.is_installed(id) {
+                    tags.push("installed");
+                }
+                let tag_str = if tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", tags.join(", "))
+                };
+                println!("{marker} {:<22} [{size_gb:.1} GB]{tag_str}", spec.slug);
+                println!("    {}", spec.description);
+                println!("    Capabilities: {}", spec.capabilities.join(", "));
+                println!("    Example:      {}\n", spec.example);
+            }
+            println!("Set default: musicgpt models default [MODEL]");
+        }
+        Some(ModelsAction::Default { model: Some(id) }) => {
+            config.default_model = Some(*id);
+            config.save()?;
+            println!(
+                "Default model set to {} ({})",
+                id,
+                Config::default_path()?.display()
+            );
+        }
+        Some(ModelsAction::Default { model: None }) => {
+            if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+                println!("{current}");
+                return Ok(());
+            }
+            let items: Vec<String> = ModelId::ALL
+                .iter()
+                .map(|&id| {
+                    let s = id.spec();
+                    let size_gb = s.approx_bytes as f64 / 1e9;
+                    let installed = if manager.is_installed(id) {
+                        ", installed"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{:<22} [{size_gb:.1} GB{installed}] — {} ({})",
+                        s.slug,
+                        s.description,
+                        s.capabilities.join(", ")
+                    )
+                })
+                .collect();
+            let default_idx = ModelId::ALL
+                .iter()
+                .position(|&id| id == current)
+                .unwrap_or(0);
+            let picked = Select::new()
+                .with_prompt("Select default model")
+                .items(&items)
+                .default(default_idx)
+                .interact()?;
+            let chosen = ModelId::ALL[picked];
+            config.default_model = Some(chosen);
+            config.save()?;
+            println!(
+                "Default model set to {} ({})",
+                chosen,
+                Config::default_path()?.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn build_session(
     model: &Model,
+    model_id: ModelId,
     args: &Args,
     mode: &str,
     threads: i32,
@@ -113,7 +217,7 @@ fn build_session(
         .backend(args.backend.as_str())
         .threads(threads);
     if args.low_mem {
-        match args.model {
+        match model_id {
             ModelId::StableAudio3Small | ModelId::StableAudio3Medium => {
                 builder = builder.option("stable_audio.mem_saver", "true");
             }
@@ -133,11 +237,12 @@ fn build_session(
 
 fn run_offline(
     model: &Model,
+    model_id: ModelId,
     args: &Args,
     threads: i32,
     req: &Request,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = build_session(model, args, "offline", threads)?;
+    let mut session = build_session(model, model_id, args, "offline", threads)?;
 
     let t0 = Instant::now();
     let result = session.run(req)?;
@@ -162,15 +267,16 @@ fn run_offline(
 
 fn run_streaming(
     model: &Model,
+    model_id: ModelId,
     args: &Args,
     threads: i32,
     req: &Request,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = build_session(model, args, "streaming", threads)?;
+    let mut session = build_session(model, model_id, args, "streaming", threads)?;
 
     let policy = session.stream_policy()?;
     if policy.input != StreamInputKind::None {
-        return run_offline(model, args, threads, req);
+        return run_offline(model, model_id, args, threads, req);
     }
 
     match args.output_target() {
