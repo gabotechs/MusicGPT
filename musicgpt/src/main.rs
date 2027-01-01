@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use music_gpt::{run, Args};
+use musicgpt::{run, Args};
 
 fn main() -> ExitCode {
     let args = Args::parse();

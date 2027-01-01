@@ -2,7 +2,7 @@
 name: release
 description: >-
   Maintainer workflow for cutting and publishing a new release of MusicGPT
-  (`audiocpp-sys`, `audiocpp`, `music-gpt`) to crates.io and GitHub Releases.
+  (`audiocpp-sys`, `audiocpp`, `musicgpt`) to crates.io and GitHub Releases.
   Use when asked to release, publish a new version, or cut a GitHub release.
 ---
 
@@ -14,9 +14,9 @@ Workspace crates are published in dependency order:
 
 1. `audiocpp-sys` — FFI bindings to `audio.cpp`
 2. `audiocpp` — safe Rust wrapper (depends on `audiocpp-sys`)
-3. `music-gpt` — CLI binary `musicgpt` (depends on `audiocpp`)
+3. `musicgpt` — CLI binary `musicgpt` (depends on `audiocpp`)
 
-Because `audiocpp-sys`/`audiocpp` and `music-gpt` are versioned independently,
+Because `audiocpp-sys`/`audiocpp` and `musicgpt` are versioned independently,
 confirm which crate(s) are being bumped before editing manifests.
 
 ## 1. Pre-flight & Quality Checks
@@ -53,7 +53,7 @@ confirm which crate(s) are being bumped before editing manifests.
 ## 2. Determine Scope & Bump Versions
 
 1. Inspect current versions in `audiocpp-sys/Cargo.toml`, `audiocpp/Cargo.toml`,
-   and `music-gpt/Cargo.toml`, and inspect commits since the last tag:
+   and `musicgpt/Cargo.toml`, and inspect commits since the last tag:
 
    ```sh
    git describe --tags --abbrev=0 2>/dev/null || true
@@ -66,16 +66,16 @@ confirm which crate(s) are being bumped before editing manifests.
 3. Update `[package].version` in each bumped crate's `Cargo.toml`. When bumping
    `audiocpp-sys` or `audiocpp`, also update the matching workspace
    path-dependency `version = "..."` in `audiocpp/Cargo.toml` and/or
-   `music-gpt/Cargo.toml`.
+   `musicgpt/Cargo.toml`.
 4. Refresh `Cargo.lock` and commit the version bump(s):
 
    ```sh
    cargo check --workspace
-   git add audiocpp-sys/Cargo.toml audiocpp/Cargo.toml music-gpt/Cargo.toml Cargo.lock
+   git add audiocpp-sys/Cargo.toml audiocpp/Cargo.toml musicgpt/Cargo.toml Cargo.lock
    git commit -m "Release v<version>"
    ```
 
-   For standalone `audiocpp-sys` or `audiocpp` releases without `music-gpt`, use
+   For standalone `audiocpp-sys` or `audiocpp` releases without `musicgpt`, use
    a crate-specific commit message (e.g. `Release audiocpp v<version>`).
 
 5. Dry-run publishing for the selected crate(s) (or `--workspace` when releasing
@@ -130,8 +130,8 @@ confirm which crate(s) are being bumped before editing manifests.
 2. Draft concise, human-readable release notes grouped by category
    (**Features**, **Fixes**, **Maintenance**), listing the published crate
    versions and the install command:
-   - Stable: `cargo install music-gpt`
-   - Prerelease: `cargo install music-gpt --version <version>`
+   - Stable: `cargo install musicgpt`
+   - Prerelease: `cargo install musicgpt --version <version>`
 
 3. Create and push the annotated tag, then publish the GitHub Release (add
    `--prerelease` when `<version>` contains a prerelease suffix such as
@@ -143,7 +143,7 @@ confirm which crate(s) are being bumped before editing manifests.
    gh release create v<version> -R gabotechs/MusicGPT --title "v<version>" --notes "<release-notes>"
    ```
 
-   Reserve `v<version>` tags and GitHub Releases for `music-gpt` releases. For
+   Reserve `v<version>` tags and GitHub Releases for `musicgpt` releases. For
    standalone `audiocpp-sys` or `audiocpp` releases, use crate-prefixed tags
    (e.g. `audiocpp-v<version>`) if tagging.
 
