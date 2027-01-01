@@ -171,19 +171,26 @@ mod tests {
     fn concurrent_foreground_starts_allow_only_one_daemon() {
         let tmp = TempDir::new().unwrap();
         let barrier = Arc::new(Barrier::new(4));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
 
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 let home = tmp.path().to_path_buf();
                 let b = Arc::clone(&barrier);
+                let tx = done_tx.clone();
                 thread::spawn(move || {
                     b.wait();
-                    run_cli(&home, &["daemon", "start", "--foreground"]).map_err(|e| e.to_string())
+                    let res = run_cli(&home, &["daemon", "start", "--foreground"])
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(res.is_ok());
+                    res
                 })
             })
             .collect();
+        drop(done_tx);
 
-        // Wait until the single winning daemon is accepting requests, then stop it.
+        // Wait until the single winning daemon is accepting requests AND all 3 losing
+        // threads have been rejected while the winner still holds the lock.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let report = run_cli(tmp.path(), &["daemon", "status"]).unwrap();
@@ -192,6 +199,13 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "winning daemon never started");
             thread::sleep(Duration::from_millis(20));
+        }
+
+        for _ in 0..3 {
+            let won = done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("losing daemon start should reject immediately");
+            assert!(!won, "a second daemon should not exit successfully yet");
         }
 
         let stopped = run_cli(tmp.path(), &["daemon", "stop"]).unwrap();

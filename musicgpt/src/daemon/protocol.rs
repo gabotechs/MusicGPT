@@ -207,19 +207,11 @@ impl DaemonLock {
             .read(true)
             .write(true)
             .open(&lock_path)?;
-        // Retry briefly so a concurrent client's transient `is_daemon_locked`
-        // probe cannot cause a spurious startup failure.
-        for attempt in 0..4 {
-            match file.try_lock() {
-                Ok(()) => return Ok(Some(Self { _file: file })),
-                Err(TryLockError::WouldBlock) if attempt < 3 => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(TryLockError::WouldBlock) => return Ok(None),
-                Err(TryLockError::Error(err)) => return Err(err),
-            }
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(err)) => Err(err),
         }
-        Ok(None)
     }
 }
 

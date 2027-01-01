@@ -40,6 +40,7 @@ impl DaemonClient {
         let http = reqwest::blocking::Client::builder()
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(None)
             .build()?;
         Ok(Self {
             base_url: format!("http://{}", ep.addr),
