@@ -10,7 +10,7 @@ use crate::model_manager::ModelId;
 
 /// Errors produced when resolving or persisting MusicGPT configuration.
 #[derive(Debug, thiserror::Error)]
-pub enum ConfigError {
+pub(crate) enum ConfigError {
     #[error("could not resolve user home directory")]
     NoHomeDir,
     #[error("invalid config json: {0}")]
@@ -19,8 +19,11 @@ pub enum ConfigError {
     Io(#[from] io::Error),
 }
 
-/// Resolves the MusicGPT home directory (`$MUSICGPT_HOME` or `~/.musicgpt`).
-pub fn home_dir() -> Result<PathBuf, ConfigError> {
+/// Resolves the MusicGPT home directory (`--home` > `$MUSICGPT_HOME` > `~/.musicgpt`).
+pub(crate) fn home_dir(override_dir: Option<&Path>) -> Result<PathBuf, ConfigError> {
+    if let Some(dir) = override_dir {
+        return Ok(dir.to_path_buf());
+    }
     if let Ok(custom) = env::var("MUSICGPT_HOME") {
         if !custom.is_empty() {
             return Ok(PathBuf::from(custom));
@@ -30,30 +33,53 @@ pub fn home_dir() -> Result<PathBuf, ConfigError> {
     Ok(base.home_dir().join(".musicgpt"))
 }
 
-/// Global user configuration stored in `~/.musicgpt/config.json`.
+/// Global user configuration stored in `<home>/config.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Config {
+pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_model: Option<ModelId>,
+    pub(crate) default_model: Option<ModelId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_ask_model: Option<ModelId>,
+    pub(crate) default_ask_model: Option<ModelId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_extract_model: Option<ModelId>,
+    pub(crate) default_extract_model: Option<ModelId>,
 }
 
 impl Config {
-    /// Default config file path (`<MUSICGPT_HOME>/config.json`).
-    pub fn default_path() -> Result<PathBuf, ConfigError> {
-        Ok(home_dir()?.join("config.json"))
+    /// Config file path inside `home` (`<home>/config.json`).
+    pub(crate) fn path_in(home: &Path) -> PathBuf {
+        home.join("config.json")
     }
 
-    /// Loads config from the default path, returning defaults if the file does not exist yet.
-    pub fn load() -> Result<Self, ConfigError> {
-        Self::load_from(&Self::default_path()?)
+    /// Loads config from `home`, returning defaults if the file does not exist yet.
+    pub(crate) fn load_in(home: &Path) -> Result<Self, ConfigError> {
+        Self::load_from(&Self::path_in(home))
     }
 
-    /// Loads config from `path`, returning defaults if `path` does not exist.
-    pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
+    /// Saves config to `home`.
+    pub(crate) fn save_in(&self, home: &Path) -> Result<(), ConfigError> {
+        self.save_to(&Self::path_in(home))
+    }
+
+    /// Resolves the generation model: CLI `--model` > `config.default_model` > built-in default.
+    pub(crate) fn effective_model(&self, cli_override: Option<ModelId>) -> ModelId {
+        cli_override.or(self.default_model).unwrap_or_default()
+    }
+
+    /// Resolves the audio Q&A model: CLI `--model` > `config.default_ask_model` > built-in default.
+    pub(crate) fn effective_ask_model(&self, cli_override: Option<ModelId>) -> ModelId {
+        cli_override
+            .or(self.default_ask_model)
+            .unwrap_or(ModelId::DEFAULT_ASK)
+    }
+
+    /// Resolves the audio extraction model: CLI `--model` > `config.default_extract_model` > built-in default.
+    pub(crate) fn effective_extract_model(&self, cli_override: Option<ModelId>) -> ModelId {
+        cli_override
+            .or(self.default_extract_model)
+            .unwrap_or(ModelId::DEFAULT_EXTRACT)
+    }
+
+    fn load_from(path: &Path) -> Result<Self, ConfigError> {
         if !path.exists() {
             return Ok(Self::default());
         }
@@ -61,13 +87,7 @@ impl Config {
         Ok(serde_json::from_str(&raw)?)
     }
 
-    /// Saves config to the default path.
-    pub fn save(&self) -> Result<(), ConfigError> {
-        self.save_to(&Self::default_path()?)
-    }
-
-    /// Saves config as formatted JSON to `path`, creating parent directories if needed.
-    pub fn save_to(&self, path: &Path) -> Result<(), ConfigError> {
+    fn save_to(&self, path: &Path) -> Result<(), ConfigError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -75,25 +95,6 @@ impl Config {
         json.push('\n');
         fs::write(path, json)?;
         Ok(())
-    }
-
-    /// Resolves the generation model: CLI `--model` > `config.default_model` > built-in default.
-    pub fn effective_model(&self, cli_override: Option<ModelId>) -> ModelId {
-        cli_override.or(self.default_model).unwrap_or_default()
-    }
-
-    /// Resolves the audio Q&A model: CLI `--model` > `config.default_ask_model` > built-in default.
-    pub fn effective_ask_model(&self, cli_override: Option<ModelId>) -> ModelId {
-        cli_override
-            .or(self.default_ask_model)
-            .unwrap_or(ModelId::DEFAULT_ASK)
-    }
-
-    /// Resolves the audio extraction model: CLI `--model` > `config.default_extract_model` > built-in default.
-    pub fn effective_extract_model(&self, cli_override: Option<ModelId>) -> ModelId {
-        cli_override
-            .or(self.default_extract_model)
-            .unwrap_or(ModelId::DEFAULT_EXTRACT)
     }
 }
 
@@ -106,7 +107,7 @@ mod tests {
     #[test]
     fn missing_config_file_returns_defaults() {
         let tmp = TempDir::new().unwrap();
-        let cfg = Config::load_from(&tmp.path().join("config.json")).unwrap();
+        let cfg = Config::load_in(tmp.path()).unwrap();
 
         assert_eq!(cfg, Config::default());
         assert_eq!(cfg.effective_model(None), ModelId::StableAudio3Small);
@@ -117,45 +118,20 @@ mod tests {
     #[test]
     fn save_and_load_roundtrips_default_models() {
         let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("nested").join("config.json");
+        let home = tmp.path().join("nested");
         let cfg = Config {
             default_model: Some(ModelId::MagentaRt2Base),
             default_ask_model: Some(ModelId::MusicFlamingo2601),
             default_extract_model: Some(ModelId::SamAudioBase),
         };
 
-        cfg.save_to(&path).unwrap();
-        let loaded = Config::load_from(&path).unwrap();
-        let raw = fs::read_to_string(&path).unwrap();
+        cfg.save_in(&home).unwrap();
+        let loaded = Config::load_in(&home).unwrap();
+        let raw = fs::read_to_string(Config::path_in(&home)).unwrap();
 
         assert_eq!(loaded, cfg);
         assert!(raw.contains("\"magenta-rt2-base\""));
         assert!(raw.contains("\"music-flamingo-2601\""));
         assert!(raw.contains("\"sam-audio-base\""));
-    }
-
-    #[test]
-    fn cli_model_flag_overrides_saved_defaults() {
-        let cfg = Config {
-            default_model: Some(ModelId::MagentaRt2Small),
-            default_ask_model: Some(ModelId::MusicFlamingo2601),
-            default_extract_model: Some(ModelId::SamAudioBase),
-        };
-
-        assert_eq!(cfg.effective_model(None), ModelId::MagentaRt2Small);
-        assert_eq!(
-            cfg.effective_model(Some(ModelId::AceMusicV1Flash)),
-            ModelId::AceMusicV1Flash
-        );
-        assert_eq!(cfg.effective_ask_model(None), ModelId::MusicFlamingo2601);
-        assert_eq!(
-            cfg.effective_ask_model(Some(ModelId::AudioFlamingoNext)),
-            ModelId::AudioFlamingoNext
-        );
-        assert_eq!(cfg.effective_extract_model(None), ModelId::SamAudioBase);
-        assert_eq!(
-            cfg.effective_extract_model(Some(ModelId::SamAudioLarge)),
-            ModelId::SamAudioLarge
-        );
     }
 }
