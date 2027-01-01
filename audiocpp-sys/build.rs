@@ -10,10 +10,6 @@ const AUDIOCPP_VERSION: &str = "v0.9.9";
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let project_root = manifest_dir
-        .parent()
-        .expect("audiocpp-sys must live inside workspace root")
-        .to_path_buf();
 
     let audiocpp_dir = download_audiocpp(&out_dir);
     let include_dir = audiocpp_dir.join("include");
@@ -38,7 +34,7 @@ fn main() {
 
     build.compile("audiocpp-bridge");
 
-    setup_library_paths(&lib_dir, &project_root);
+    setup_library_paths(&lib_dir, &out_dir);
     setup_rerun_triggers(&manifest_dir);
 }
 
@@ -140,9 +136,11 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) {
     }
 }
 
-fn setup_library_paths(lib_dir: &Path, project_root: &Path) {
-    stage_libs_in_target_deps(lib_dir, project_root);
+fn setup_library_paths(lib_dir: &Path, out_dir: &Path) {
+    stage_libs_in_target_deps(lib_dir, out_dir);
 
+    println!("cargo:lib_dir={}", lib_dir.display());
+    println!("cargo:version={AUDIOCPP_VERSION}");
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=dylib=audiocpp");
 
@@ -161,11 +159,21 @@ fn setup_library_paths(lib_dir: &Path, project_root: &Path) {
     }
 }
 
-fn stage_libs_in_target_deps(lib_dir: &Path, project_root: &Path) {
-    let Ok(profile) = env::var("PROFILE") else {
+fn target_profile_dir(out_dir: &Path) -> Option<PathBuf> {
+    // OUT_DIR is `<target>/<profile>/build/<pkg-hash>/out` (or `<target>/<profile>/build/<pkg>/<hash>/out`).
+    for ancestor in out_dir.ancestors() {
+        if ancestor.file_name().and_then(|n| n.to_str()) == Some("build") {
+            return ancestor.parent().map(Path::to_path_buf);
+        }
+    }
+    None
+}
+
+fn stage_libs_in_target_deps(lib_dir: &Path, out_dir: &Path) {
+    let Some(profile_dir) = target_profile_dir(out_dir) else {
         return;
     };
-    let target_dir = project_root.join("target").join(profile).join("deps");
+    let target_dir = profile_dir.join("deps");
     if !(target_dir.exists() || fs::create_dir_all(&target_dir).is_ok()) {
         return;
     }
