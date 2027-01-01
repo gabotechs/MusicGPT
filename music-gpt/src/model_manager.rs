@@ -3,16 +3,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use clap::ValueEnum;
 use directories::ProjectDirs;
 use hf_hub::progress::{DownloadEvent, Progress, ProgressEvent, ProgressHandler};
 use hf_hub::HFClientSync;
 
 /// Supported built-in music generation models.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum)]
 pub enum ModelId {
     #[default]
+    #[value(name = "stable-audio-3-small")]
     StableAudio3Small,
+    #[value(name = "magenta-rt2-small")]
     MagentaRt2Small,
+    #[value(name = "ace-step-1.5-turbo")]
     AceStep15Turbo,
 }
 
