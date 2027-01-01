@@ -1,0 +1,291 @@
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use directories::ProjectDirs;
+use hf_hub::progress::{DownloadEvent, Progress, ProgressEvent, ProgressHandler};
+use hf_hub::HFClientSync;
+
+/// Supported built-in music generation models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ModelId {
+    #[default]
+    StableAudio3Small,
+    MagentaRt2Small,
+    AceStep15Turbo,
+}
+
+impl ModelId {
+    /// All built-in models in display order.
+    pub const ALL: &'static [ModelId] = &[
+        ModelId::StableAudio3Small,
+        ModelId::MagentaRt2Small,
+        ModelId::AceStep15Turbo,
+    ];
+
+    /// Static metadata for this model.
+    pub const fn spec(self) -> &'static ModelSpec {
+        match self {
+            ModelId::StableAudio3Small => &STABLE_AUDIO_3_SMALL,
+            ModelId::MagentaRt2Small => &MAGENTA_RT2_SMALL,
+            ModelId::AceStep15Turbo => &ACE_STEP_15_TURBO,
+        }
+    }
+}
+
+impl fmt::Display for ModelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.spec().slug)
+    }
+}
+
+impl FromStr for ModelId {
+    type Err = ModelError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|id| id.spec().slug == s)
+            .ok_or_else(|| ModelError::UnknownModel(s.to_string()))
+    }
+}
+
+/// Static descriptor for a downloadable model checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelSpec {
+    pub id: ModelId,
+    pub slug: &'static str,
+    pub display_name: &'static str,
+    pub audiocpp_family: &'static str,
+    pub hf_owner: &'static str,
+    pub hf_repo: &'static str,
+    pub hf_filename: &'static str,
+    pub local_filename: &'static str,
+    pub approx_bytes: u64,
+}
+
+const STABLE_AUDIO_3_SMALL: ModelSpec = ModelSpec {
+    id: ModelId::StableAudio3Small,
+    slug: "stable-audio-3-small",
+    display_name: "Stable Audio 3 Small Music (Q8_0)",
+    audiocpp_family: "stable_audio",
+    hf_owner: "audio-cpp",
+    hf_repo: "audio.cpp-gguf",
+    hf_filename: "Stable-Audio-3-Small-Music-GGUF/stable-audio-3-small-music-q8_0.gguf",
+    local_filename: "stable-audio-3-small-music-q8_0.gguf",
+    approx_bytes: 1_683_576_608,
+};
+
+const MAGENTA_RT2_SMALL: ModelSpec = ModelSpec {
+    id: ModelId::MagentaRt2Small,
+    slug: "magenta-rt2-small",
+    display_name: "Magenta RealTime 2 Small (Q8_0)",
+    audiocpp_family: "magenta_realtime_2",
+    hf_owner: "audio-cpp",
+    hf_repo: "Magenta-RealTime-2-GGUF",
+    hf_filename: "magenta-rt2-small-q8_0.gguf",
+    local_filename: "magenta-rt2-small-q8_0.gguf",
+    approx_bytes: 1_326_277_984,
+};
+
+const ACE_STEP_15_TURBO: ModelSpec = ModelSpec {
+    id: ModelId::AceStep15Turbo,
+    slug: "ace-step-1.5-turbo",
+    display_name: "ACE-Step 1.5 Turbo (Q8_0)",
+    audiocpp_family: "ace_step",
+    hf_owner: "audio-cpp",
+    hf_repo: "audio.cpp-gguf",
+    hf_filename: "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf",
+    local_filename: "ace-step-1.5-turbo-q8_0.gguf",
+    approx_bytes: 6_185_468_096,
+};
+
+/// Byte-level progress snapshot emitted during a model download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// Errors produced by [`ModelManager`].
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("could not resolve OS application data directory")]
+    NoDataDir,
+    #[error("unknown model '{0}'")]
+    UnknownModel(String),
+    #[error("hugging face hub error: {0}")]
+    Hub(#[from] hf_hub::HFError),
+    #[error("filesystem error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Manages local model files and downloads from Hugging Face.
+///
+/// Models are stored in a flat per-model directory layout:
+/// `<models_dir>/<model-slug>/<local_filename>`.
+#[derive(Debug, Clone)]
+pub struct ModelManager {
+    models_dir: PathBuf,
+    client: HFClientSync,
+}
+
+impl ModelManager {
+    /// Creates a manager rooted in the OS-dependent application data directory
+    /// (`~/Library/Application Support/music-gpt/models` on macOS,
+    /// `$XDG_DATA_HOME/music-gpt/models` on Linux,
+    /// `%APPDATA%/music-gpt/models` on Windows).
+    pub fn new() -> Result<Self, ModelError> {
+        let dirs = ProjectDirs::from("", "", "music-gpt").ok_or(ModelError::NoDataDir)?;
+        Self::with_dir(dirs.data_local_dir().join("models"))
+    }
+
+    /// Creates a manager storing models under `models_dir` using the default Hugging Face client.
+    pub fn with_dir(models_dir: impl Into<PathBuf>) -> Result<Self, ModelError> {
+        Ok(Self::with_client(models_dir, HFClientSync::new()?))
+    }
+
+    /// Creates a manager with an explicit models directory and preconfigured [`HFClientSync`].
+    pub fn with_client(models_dir: impl Into<PathBuf>, client: HFClientSync) -> Self {
+        Self {
+            models_dir: models_dir.into(),
+            client,
+        }
+    }
+
+    /// Root directory where all models are stored.
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    /// Directory reserved for a single model (`<models_dir>/<slug>`).
+    pub fn model_dir(&self, id: ModelId) -> PathBuf {
+        self.models_dir.join(id.spec().slug)
+    }
+
+    /// Expected local path of a model's checkpoint file.
+    pub fn model_path(&self, id: ModelId) -> PathBuf {
+        self.model_dir(id).join(id.spec().local_filename)
+    }
+
+    /// Returns `true` if the model checkpoint exists locally.
+    pub fn is_installed(&self, id: ModelId) -> bool {
+        self.model_path(id).is_file()
+    }
+
+    /// Returns all built-in models currently installed on disk.
+    pub fn installed(&self) -> Vec<ModelId> {
+        ModelId::ALL
+            .iter()
+            .copied()
+            .filter(|&id| self.is_installed(id))
+            .collect()
+    }
+
+    /// Ensures the model is present locally, downloading it if missing.
+    pub fn ensure(&self, id: ModelId) -> Result<PathBuf, ModelError> {
+        self.download(id, false, |_| {})
+    }
+
+    /// Downloads the model from Hugging Face into its local directory.
+    ///
+    /// When `force` is `false` and the checkpoint already exists locally, returns
+    /// its path immediately without hitting the network. Downloads are staged in a
+    /// temporary subdirectory and moved into place only on completion so partial
+    /// files are never mistaken for installed checkpoints.
+    pub fn download<F>(
+        &self,
+        id: ModelId,
+        force: bool,
+        on_progress: F,
+    ) -> Result<PathBuf, ModelError>
+    where
+        F: Fn(DownloadProgress) + Send + Sync + 'static,
+    {
+        let dest = self.model_path(id);
+        if !force && dest.is_file() {
+            return Ok(dest);
+        }
+
+        let spec = id.spec();
+        let model_dir = self.model_dir(id);
+        let staging_dir = model_dir.join(".download");
+        if staging_dir.exists() {
+            fs::remove_dir_all(&staging_dir)?;
+        }
+        fs::create_dir_all(&staging_dir)?;
+
+        let result = self
+            .client
+            .model(spec.hf_owner, spec.hf_repo)
+            .download_file()
+            .filename(spec.hf_filename)
+            .local_dir(&staging_dir)
+            .progress(Progress::new(ProgressBridge(on_progress)))
+            .send();
+
+        let downloaded = match result {
+            Ok(path) => path,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err.into());
+            }
+        };
+
+        #[cfg(windows)]
+        if dest.exists() {
+            fs::remove_file(&dest)?;
+        }
+        fs::rename(&downloaded, &dest)?;
+        let _ = fs::remove_dir_all(&staging_dir);
+        Ok(dest)
+    }
+
+    /// Removes a model's local directory. Returns `true` if anything was deleted.
+    pub fn remove(&self, id: ModelId) -> Result<bool, ModelError> {
+        let dir = self.model_dir(id);
+        if !dir.exists() {
+            return Ok(false);
+        }
+        fs::remove_dir_all(&dir)?;
+        Ok(true)
+    }
+}
+
+struct ProgressBridge<F>(F);
+
+impl<F> ProgressHandler for ProgressBridge<F>
+where
+    F: Fn(DownloadProgress) + Send + Sync,
+{
+    fn on_progress(&self, event: &ProgressEvent) {
+        let ProgressEvent::Download(dl) = event else {
+            return;
+        };
+        match dl {
+            DownloadEvent::Start { total_bytes, .. } => (self.0)(DownloadProgress {
+                downloaded_bytes: 0,
+                total_bytes: *total_bytes,
+            }),
+            DownloadEvent::Progress { files } => {
+                if let Some(file) = files.last() {
+                    (self.0)(DownloadProgress {
+                        downloaded_bytes: file.bytes_completed,
+                        total_bytes: file.total_bytes,
+                    });
+                }
+            }
+            DownloadEvent::AggregateProgress {
+                bytes_completed,
+                total_bytes,
+                ..
+            } => (self.0)(DownloadProgress {
+                downloaded_bytes: *bytes_completed,
+                total_bytes: *total_bytes,
+            }),
+            DownloadEvent::Complete => {}
+        }
+    }
+}
