@@ -1,6 +1,3 @@
 /.idea
 /target
-/.test
-/.onnxruntime
 *.wav
-!assets/test.wav

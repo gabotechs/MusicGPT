@@ -1,6 +1,0 @@
-*
-!/src
-!/web/dist
-!Cargo.toml
-!Cargo.lock 
-!build.rs
