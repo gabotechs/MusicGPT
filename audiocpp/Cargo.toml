@@ -1,0 +1,24 @@
+[package]
+name = "audiocpp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Safe, idiomatic Rust wrapper over audiocpp-sys"
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[features]
+default = []
+cuda = ["audiocpp-sys/cuda"]
+vulkan = ["audiocpp-sys/vulkan"]
+
+[dependencies]
+audiocpp-sys = { path = "../audiocpp-sys" }
+cxx = "1.0"
+thiserror = "2"
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["blocking"] }
