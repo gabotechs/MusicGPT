@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{self, BufReader, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,10 +12,10 @@ use audiocpp::{
 };
 use clap::Parser;
 use dialoguer::Select;
-use music_gpt::cli::{Args, AudioInput, Command, ModelsAction, OutputTarget};
+use music_gpt::cli::{Args, AskArgs, AudioInput, Command, ModelsAction, OutputTarget};
 use music_gpt::config::Config;
-use music_gpt::model_manager::{ModelId, ModelManager};
-use music_gpt::wav::{read_wav, write_wav, StreamingWavWriter, WavError};
+use music_gpt::model_manager::{ModelId, ModelKind, ModelManager};
+use music_gpt::wav::{read_wav, write_wav, AudioBuffer, StreamingWavWriter, WavError};
 
 fn main() -> ExitCode {
     let args = Args::parse();
@@ -28,54 +29,34 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(Command::Models { action }) = &args.command {
-        return run_models(action.as_ref());
+    match &args.command {
+        Some(Command::Models { action }) => return run_models(action.as_ref()),
+        Some(Command::Ask(ask)) => return run_ask(ask),
+        None => {}
     }
 
-    let prompt = args
-        .prompt
-        .as_deref()
-        .ok_or("a <PROMPT> or subcommand is required (try `musicgpt --help` or `musicgpt models`)")?;
+    let prompt = args.prompt.as_deref().ok_or(
+        "a <PROMPT> or subcommand is required (try `musicgpt --help`, `musicgpt ask`, or `musicgpt models`)",
+    )?;
 
     let config = Config::load()?;
     let model_id = config.effective_model(args.model);
-
-    if args.verbose {
-        audiocpp::set_log_callback(|level, msg| {
-            eprintln!("[audiocpp {level:?}] {}", msg.trim_end());
-        });
-    } else {
-        audiocpp::set_log_callback(|_, _| {});
+    if model_id.spec().kind != ModelKind::Generate {
+        return Err(format!(
+            "'{model_id}' is an audio Q&A model; use `musicgpt ask <audio> <question> --model {model_id}`"
+        )
+        .into());
     }
 
+    configure_logging(args.verbose);
     let manager = ModelManager::new()?;
-    let spec = model_id.spec();
-    if !manager.is_installed(model_id) {
-        eprintln!("Downloading {}...", spec.display_name);
-    }
-    let last_bucket = AtomicU64::new(0);
-    let model_path = manager.download(model_id, false, move |p| {
-        let bucket = p.downloaded_bytes / (100 * 1024 * 1024);
-        if bucket > last_bucket.fetch_max(bucket, Ordering::Relaxed) {
-            if p.total_bytes > 0 {
-                eprintln!(
-                    "  {:.0} / {:.0} MB",
-                    p.downloaded_bytes as f64 / 1e6,
-                    p.total_bytes as f64 / 1e6
-                );
-            } else {
-                eprintln!("  {:.0} MB", p.downloaded_bytes as f64 / 1e6);
-            }
-        }
-    })?;
+    let model_path = ensure_downloaded(&manager, model_id)?;
 
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get().min(8) as i32)
-        .unwrap_or(4);
+    let threads = default_threads();
     let mut registry = Registry::new()?;
     let model = registry.load_model(
         &model_path,
-        Some(&ModelConfig::with_family(spec.audiocpp_family)),
+        Some(&ModelConfig::with_family(model_id.spec().audiocpp_family)),
         None,
     )?;
 
@@ -89,10 +70,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         req.set_option("seed", &seed.to_string())?;
     }
     if let Some(audio_input) = args.audio_input() {
-        let buf = match audio_input {
-            AudioInput::Stdin => read_wav(io::stdin().lock())?,
-            AudioInput::File(path) => read_wav(BufReader::new(File::open(path)?))?,
-        };
+        let buf = load_audio_input(audio_input)?;
         req.set_audio(&buf.samples, buf.sample_rate as i32, buf.channels as i32)?;
         match model_id {
             ModelId::StableAudio3Small | ModelId::StableAudio3Medium => {
@@ -102,7 +80,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             ModelId::AceStep15Turbo => {
                 req.set_option("route", "cover")?;
             }
-            ModelId::MagentaRt2Small | ModelId::MagentaRt2Base | ModelId::AceMusicV1Flash => {}
+            _ => {}
         }
     }
 
@@ -116,10 +94,57 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+fn run_ask(ask: &AskArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::load()?;
+    let model_id = config.effective_ask_model(ask.model);
+    if model_id.spec().kind != ModelKind::Ask {
+        return Err(format!(
+            "'{model_id}' is a music generation model; use `audio-flamingo-next` or `music-flamingo-2601` with `musicgpt ask`"
+        )
+        .into());
+    }
+
+    configure_logging(ask.verbose);
+    let manager = ModelManager::new()?;
+    let model_path = ensure_downloaded(&manager, model_id)?;
+    let buf = load_audio_input(ask.audio_input())?;
+
+    let threads = default_threads();
+    let mut registry = Registry::new()?;
+    let model = registry.load_model(
+        &model_path,
+        Some(&ModelConfig::with_family(model_id.spec().audiocpp_family)),
+        None,
+    )?;
+    let mut session = model
+        .session("asr", "offline")
+        .backend(ask.backend.as_str())
+        .threads(threads)
+        .build()?;
+
+    let mut req = Request::new();
+    req.set_audio(&buf.samples, buf.sample_rate as i32, buf.channels as i32)?
+        .set_option("instruct", &ask.question)?;
+    if let Some(max_tokens) = ask.max_tokens {
+        req.set_option("max_tokens", &max_tokens.to_string())?;
+    }
+    if let Some(seed) = ask.seed {
+        req.set_option("seed", &seed.to_string())?;
+    }
+
+    let t0 = Instant::now();
+    session.prepare(&req)?;
+    let answer = session.run(&req)?.text()?.text;
+    eprintln!("Answered in {:.2?}", t0.elapsed());
+    println!("{}", answer.trim());
+    Ok(())
+}
+
 fn run_models(action: Option<&ModelsAction>) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::load()?;
     let manager = ModelManager::new()?;
-    let current = config.effective_model(None);
+    let default_gen = config.effective_model(None);
+    let default_ask = config.effective_ask_model(None);
 
     match action {
         None | Some(ModelsAction::List) => {
@@ -128,41 +153,41 @@ fn run_models(action: Option<&ModelsAction>) -> Result<(), Box<dyn std::error::E
                 manager.models_dir().display(),
                 Config::default_path()?.display()
             );
-            for &id in ModelId::ALL {
-                let spec = id.spec();
-                let marker = if id == current { "*" } else { " " };
-                let size_gb = spec.approx_bytes as f64 / 1e9;
-                let mut tags = Vec::new();
-                if id == current {
-                    tags.push("default");
+            for (heading, kind, default_id) in [
+                ("Music generation:", ModelKind::Generate, default_gen),
+                ("Audio Q&A (`musicgpt ask`):", ModelKind::Ask, default_ask),
+            ] {
+                println!("{heading}");
+                for &id in ModelId::ALL.iter().filter(|id| id.spec().kind == kind) {
+                    let spec = id.spec();
+                    let marker = if id == default_id { "*" } else { " " };
+                    let size_gb = spec.approx_bytes as f64 / 1e9;
+                    let mut tags = Vec::new();
+                    if id == default_id {
+                        tags.push("default");
+                    }
+                    if manager.is_installed(id) {
+                        tags.push("installed");
+                    }
+                    let tag_str = if tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", tags.join(", "))
+                    };
+                    println!("{marker} {:<22} [{size_gb:.1} GB]{tag_str}", spec.slug);
+                    println!("    {}", spec.description);
+                    println!("    Capabilities: {}", spec.capabilities.join(", "));
+                    println!("    Example:      {}\n", spec.example);
                 }
-                if manager.is_installed(id) {
-                    tags.push("installed");
-                }
-                let tag_str = if tags.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", tags.join(", "))
-                };
-                println!("{marker} {:<22} [{size_gb:.1} GB]{tag_str}", spec.slug);
-                println!("    {}", spec.description);
-                println!("    Capabilities: {}", spec.capabilities.join(", "));
-                println!("    Example:      {}\n", spec.example);
             }
             println!("Set default: musicgpt models default [MODEL]");
         }
         Some(ModelsAction::Default { model: Some(id) }) => {
-            config.default_model = Some(*id);
-            config.save()?;
-            println!(
-                "Default model set to {} ({})",
-                id,
-                Config::default_path()?.display()
-            );
+            set_default_model(&mut config, *id)?;
         }
         Some(ModelsAction::Default { model: None }) => {
             if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-                println!("{current}");
+                println!("{default_gen}");
                 return Ok(());
             }
             let items: Vec<String> = ModelId::ALL
@@ -175,34 +200,97 @@ fn run_models(action: Option<&ModelsAction>) -> Result<(), Box<dyn std::error::E
                     } else {
                         ""
                     };
+                    let role = match s.kind {
+                        ModelKind::Generate => "gen",
+                        ModelKind::Ask => "ask",
+                    };
                     format!(
-                        "{:<22} [{size_gb:.1} GB{installed}] — {} ({})",
-                        s.slug,
-                        s.description,
-                        s.capabilities.join(", ")
+                        "[{role}] {:<22} [{size_gb:.1} GB{installed}] — {}",
+                        s.slug, s.description
                     )
                 })
                 .collect();
             let default_idx = ModelId::ALL
                 .iter()
-                .position(|&id| id == current)
+                .position(|&id| id == default_gen)
                 .unwrap_or(0);
             let picked = Select::new()
                 .with_prompt("Select default model")
                 .items(&items)
                 .default(default_idx)
                 .interact()?;
-            let chosen = ModelId::ALL[picked];
-            config.default_model = Some(chosen);
-            config.save()?;
-            println!(
-                "Default model set to {} ({})",
-                chosen,
-                Config::default_path()?.display()
-            );
+            set_default_model(&mut config, ModelId::ALL[picked])?;
         }
     }
     Ok(())
+}
+
+fn set_default_model(config: &mut Config, id: ModelId) -> Result<(), Box<dyn std::error::Error>> {
+    let label = match id.spec().kind {
+        ModelKind::Generate => {
+            config.default_model = Some(id);
+            "Default generation model"
+        }
+        ModelKind::Ask => {
+            config.default_ask_model = Some(id);
+            "Default ask model"
+        }
+    };
+    config.save()?;
+    println!(
+        "{label} set to {id} ({})",
+        Config::default_path()?.display()
+    );
+    Ok(())
+}
+
+fn configure_logging(verbose: bool) {
+    if verbose {
+        audiocpp::set_log_callback(|level, msg| {
+            eprintln!("[audiocpp {level:?}] {}", msg.trim_end());
+        });
+    } else {
+        audiocpp::set_log_callback(|_, _| {});
+    }
+}
+
+fn default_threads() -> i32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get().min(8) as i32)
+        .unwrap_or(4)
+}
+
+fn load_audio_input(input: AudioInput) -> Result<AudioBuffer, Box<dyn std::error::Error>> {
+    Ok(match input {
+        AudioInput::Stdin => read_wav(io::stdin().lock())?,
+        AudioInput::File(path) => read_wav(BufReader::new(File::open(path)?))?,
+    })
+}
+
+fn ensure_downloaded(
+    manager: &ModelManager,
+    model_id: ModelId,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let spec = model_id.spec();
+    if !manager.is_installed(model_id) {
+        eprintln!("Downloading {}...", spec.display_name);
+    }
+    let last_bucket = AtomicU64::new(0);
+    let path = manager.download(model_id, false, move |p| {
+        let bucket = p.downloaded_bytes / (100 * 1024 * 1024);
+        if bucket > last_bucket.fetch_max(bucket, Ordering::Relaxed) {
+            if p.total_bytes > 0 {
+                eprintln!(
+                    "  {:.0} / {:.0} MB",
+                    p.downloaded_bytes as f64 / 1e6,
+                    p.total_bytes as f64 / 1e6
+                );
+            } else {
+                eprintln!("  {:.0} MB", p.downloaded_bytes as f64 / 1e6);
+            }
+        }
+    })?;
+    Ok(path)
 }
 
 fn build_session(
@@ -229,7 +317,7 @@ fn build_session(
                 let level = if mode == "offline" { "2" } else { "1" };
                 builder = builder.option("ace_music.mem_saver_level", level);
             }
-            ModelId::MagentaRt2Small | ModelId::MagentaRt2Base => {}
+            _ => {}
         }
     }
     builder.build()

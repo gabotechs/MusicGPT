@@ -6,6 +6,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crate::model_manager::ModelId;
 
 const DEFAULT_OUTPUT: &str = "musicgpt-generated.wav";
+const DEFAULT_ASK_QUESTION: &str =
+    "Describe the instruments, genre, tempo, and mood of this music.";
 
 /// Compute backend passed to `audio.cpp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -48,11 +50,51 @@ pub enum AudioInput {
 /// Top-level subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
-    /// List available models or configure the default model.
+    /// Ask a question about a `.wav` file (or WAV bytes on stdin) and print the answer to stdout.
+    Ask(AskArgs),
+    /// List available models or configure default models.
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
     },
+}
+
+/// Arguments for `musicgpt ask`.
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct AskArgs {
+    /// Input `.wav` file path, or `-` to read WAV bytes from stdin.
+    pub audio: PathBuf,
+
+    /// Question or instruction about the audio.
+    #[arg(default_value = DEFAULT_ASK_QUESTION)]
+    pub question: String,
+
+    /// Audio Q&A model to use (overrides `default_ask_model` in `~/.musicgpt/config.json`).
+    #[arg(short, long, value_enum)]
+    pub model: Option<ModelId>,
+
+    /// Maximum tokens to generate in the text response.
+    #[arg(long)]
+    pub max_tokens: Option<u32>,
+
+    /// Optional random seed for reproducible output.
+    #[arg(long)]
+    pub seed: Option<u32>,
+
+    /// Inference compute backend.
+    #[arg(long, value_enum, default_value_t = Backend::Best)]
+    pub backend: Backend,
+
+    /// Print `audio.cpp` runtime logs to stderr.
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+impl AskArgs {
+    /// Resolves the `audio` input into stdin or a file path.
+    pub fn audio_input(&self) -> AudioInput {
+        resolve_audio_input(&self.audio)
+    }
 }
 
 /// Subcommands under `musicgpt models`.
@@ -138,13 +180,15 @@ impl Args {
 
     /// Resolves the optional `--audio` input into stdin or a file path.
     pub fn audio_input(&self) -> Option<AudioInput> {
-        self.audio.as_deref().map(|p| {
-            if p == Path::new("-") {
-                AudioInput::Stdin
-            } else {
-                AudioInput::File(p.to_path_buf())
-            }
-        })
+        self.audio.as_deref().map(resolve_audio_input)
+    }
+}
+
+fn resolve_audio_input(path: &Path) -> AudioInput {
+    if path == Path::new("-") {
+        AudioInput::Stdin
+    } else {
+        AudioInput::File(path.to_path_buf())
     }
 }
 
@@ -286,6 +330,45 @@ mod tests {
         let args = Args::try_parse_from(["musicgpt", "jazz remix", "--audio", "-"]).unwrap();
 
         assert_eq!(args.audio_input(), Some(AudioInput::Stdin));
+    }
+
+    #[test]
+    fn parses_ask_subcommand_for_file_and_stdin() {
+        let default_q = Args::try_parse_from(["musicgpt", "ask", "song.wav"]).unwrap();
+        let Some(Command::Ask(ask)) = default_q.command else {
+            panic!("expected Ask subcommand");
+        };
+        assert_eq!(ask.audio_input(), AudioInput::File(PathBuf::from("song.wav")));
+        assert_eq!(ask.question, DEFAULT_ASK_QUESTION);
+        assert_eq!(ask.model, None);
+        assert_eq!(ask.max_tokens, None);
+
+        let custom = Args::try_parse_from([
+            "musicgpt",
+            "ask",
+            "-",
+            "What BPM is this?",
+            "--model",
+            "music-flamingo-2601",
+            "--max-tokens",
+            "256",
+            "--seed",
+            "7",
+            "--backend",
+            "cpu",
+            "-v",
+        ])
+        .unwrap();
+        let Some(Command::Ask(ask)) = custom.command else {
+            panic!("expected Ask subcommand");
+        };
+        assert_eq!(ask.audio_input(), AudioInput::Stdin);
+        assert_eq!(ask.question, "What BPM is this?");
+        assert_eq!(ask.model, Some(ModelId::MusicFlamingo2601));
+        assert_eq!(ask.max_tokens, Some(256));
+        assert_eq!(ask.seed, Some(7));
+        assert_eq!(ask.backend, Backend::Cpu);
+        assert!(ask.verbose);
     }
 
     #[test]
