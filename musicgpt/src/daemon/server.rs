@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -21,8 +21,8 @@ use tokio::sync::{mpsc as tokio_mpsc, oneshot, watch};
 use crate::model_manager::ModelId;
 
 use super::protocol::{
-    read_endpoint, AskParams, DaemonConfig, DaemonEndpoint, DaemonError, DaemonStatus,
-    ExtractParams, GenerateParams, StreamEvent, UnloadRequest, UnloadResponse, CONNECT_TIMEOUT,
+    read_endpoint, AskParams, DaemonConfig, DaemonEndpoint, DaemonError, DaemonLock, DaemonStatus,
+    ExtractParams, GenerateParams, StreamEvent, UnloadRequest, UnloadResponse,
 };
 use super::worker::{EventSender, InferenceTask, Worker};
 
@@ -32,35 +32,41 @@ const NDJSON_CONTENT_TYPE: &str = "application/x-ndjson";
 struct StateFileGuard {
     path: PathBuf,
     endpoint: DaemonEndpoint,
+    // Dropped after `Drop::drop` removes `path`, keeping the exclusive OS lock
+    // held until worker shutdown completes and the state file is cleaned up.
+    _lock: DaemonLock,
 }
 
 impl StateFileGuard {
-    fn check_not_running(path: &Path) -> Result<(), DaemonError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+    fn acquire_lock(path: &Path) -> Result<DaemonLock, DaemonError> {
+        if let Some(lock) = DaemonLock::try_acquire(path)? {
+            return Ok(lock);
         }
-        if let Ok(existing) = read_endpoint(path) {
-            if TcpStream::connect_timeout(&existing.addr, CONNECT_TIMEOUT).is_ok() {
-                return Err(DaemonError::AlreadyRunning(existing.addr.to_string()));
-            }
-            let _ = fs::remove_file(path);
-        }
-        Ok(())
+        let target = read_endpoint(path)
+            .map(|ep| ep.addr.to_string())
+            .unwrap_or_else(|_| path.display().to_string());
+        Err(DaemonError::AlreadyRunning(target))
     }
 
-    fn write(path: &Path, addr: SocketAddr) -> Result<Self, DaemonError> {
+    fn write(path: &Path, addr: SocketAddr, lock: DaemonLock) -> Result<Self, DaemonError> {
         let endpoint = DaemonEndpoint {
             pid: std::process::id(),
             addr,
         };
         let bytes = serde_json::to_vec_pretty(&endpoint)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        fs::write(path, bytes)?;
+        let tmp_path = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        fs::write(&tmp_path, bytes)?;
         #[cfg(unix)]
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
         Ok(Self {
             path: path.to_path_buf(),
             endpoint,
+            _lock: lock,
         })
     }
 }
@@ -97,18 +103,18 @@ struct ServerState {
 
 /// Runs the local HTTP model-caching daemon in the current thread until stopped or idle-exited.
 pub(crate) fn run_daemon(config: DaemonConfig) -> Result<DaemonStatus, DaemonError> {
-    StateFileGuard::check_not_running(&config.state_path)?;
+    let lock = StateFileGuard::acquire_lock(&config.state_path)?;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    rt.block_on(serve_daemon(config))
+    rt.block_on(serve_daemon(config, lock))
 }
 
-async fn serve_daemon(config: DaemonConfig) -> Result<DaemonStatus, DaemonError> {
+async fn serve_daemon(config: DaemonConfig, lock: DaemonLock) -> Result<DaemonStatus, DaemonError> {
     let listener = tokio::net::TcpListener::bind(&config.listen_addr).await?;
     let addr = listener.local_addr()?;
-    let _state_guard = StateFileGuard::write(&config.state_path, addr)?;
+    let _state_guard = StateFileGuard::write(&config.state_path, addr, lock)?;
 
     let max_models = config.max_loaded_models.max(1);
     let daemon_verbose = config.verbose;

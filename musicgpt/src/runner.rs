@@ -11,8 +11,8 @@ use crate::cli::{
 };
 use crate::config::{self, Config};
 use crate::daemon::{
-    run_daemon, spawn_background_daemon, state_path_for, wait_for_daemon, AskParams, AudioSource,
-    DaemonClient, DaemonConfig, DaemonError, ExtractParams, GenerateParams,
+    is_daemon_locked, run_daemon, spawn_background_daemon, state_path_for, wait_for_daemon,
+    AskParams, AudioSource, DaemonClient, DaemonConfig, DaemonError, ExtractParams, GenerateParams,
 };
 use crate::model_manager::{ModelId, ModelKind, ModelManager};
 use crate::report::{
@@ -366,6 +366,11 @@ fn run_daemon_command(
                         .unwrap_or_else(|_| state_path.display().to_string());
                     return Err(DaemonError::AlreadyRunning(addr).into());
                 }
+                if is_daemon_locked(state_path) {
+                    return Err(
+                        DaemonError::AlreadyRunning(state_path.display().to_string()).into(),
+                    );
+                }
                 spawn_background_daemon(&cfg)?;
                 let status = wait_for_daemon(state_path, Duration::from_secs(5))?.status()?;
                 push_stage(stages, "daemon.start", t0, Some(status.addr.clone()));
@@ -401,23 +406,18 @@ fn run_daemon_command(
         }
         Some(DaemonAction::Stop) => {
             let t0 = Instant::now();
-            match DaemonClient::connect(state_path) {
-                Ok(client) => {
-                    client.shutdown()?;
-                    push_stage(stages, "daemon.stop", t0, Some("stopped".into()));
-                    println!("Daemon stopped.");
-                    Ok(RunOutcome::DaemonStopped(DaemonStoppedOutcome {
-                        was_running: true,
-                    }))
-                }
-                Err(DaemonError::NotRunning(_)) => {
-                    push_stage(stages, "daemon.stop", t0, Some("not running".into()));
-                    println!("Daemon is not running.");
-                    Ok(RunOutcome::DaemonStopped(DaemonStoppedOutcome {
-                        was_running: false,
-                    }))
-                }
-                Err(err) => Err(err.into()),
+            if DaemonClient::stop(state_path)? {
+                push_stage(stages, "daemon.stop", t0, Some("stopped".into()));
+                println!("Daemon stopped.");
+                Ok(RunOutcome::DaemonStopped(DaemonStoppedOutcome {
+                    was_running: true,
+                }))
+            } else {
+                push_stage(stages, "daemon.stop", t0, Some("not running".into()));
+                println!("Daemon is not running.");
+                Ok(RunOutcome::DaemonStopped(DaemonStoppedOutcome {
+                    was_running: false,
+                }))
             }
         }
     }
