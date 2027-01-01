@@ -16,7 +16,7 @@ extraction (`extract`), powered by `audio.cpp` with no Python runtime.
 
 ## 1. Install
 
-Check whether `musicgpt` v2+ is on `PATH`:
+Check whether `musicgpt` v1+ is on `PATH`:
 
 ```sh
 musicgpt --version

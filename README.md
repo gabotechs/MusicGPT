@@ -7,6 +7,14 @@ Generate, analyze, and separate music locally from the command line using [`audi
 - **Stem & sound extraction (`musicgpt extract`)** — isolate any described instrument or sound (plus optional residual) with time slicing and temporal anchors.
 - **Warm background daemon** — automatically keeps models loaded in memory between commands for fast repeat runs.
 
+## Use with an AI agent
+
+Install the MusicGPT [agent skill](https://github.com/gabotechs/MusicGPT/blob/main/.agents/skills/musicgpt/SKILL.md) to let your coding agent (Claude Code, Codex, Cursor, etc.) install `musicgpt`, pick models, generate or remix music, analyze audio, and extract stems directly:
+
+```sh
+npx skills add gabotechs/MusicGPT
+```
+
 ## Install
 
 Requires Rust 1.95+.
@@ -38,14 +46,6 @@ On first run, MusicGPT automatically downloads the prebuilt `audio.cpp` runtime 
 | Windows `x86_64` | CPU (default), CUDA (`--features cuda`), Vulkan (`--features vulkan`) |
 
 On other platforms (such as musl Linux or custom builds), build `audio.cpp` from source and point `AUDIOCPP_LIB` at the shared library path.
-
-### Agent skill
-
-Teach AI coding agents how to install and use `musicgpt`:
-
-```sh
-npx skills add gabotechs/MusicGPT
-```
 
 ## Usage
 
