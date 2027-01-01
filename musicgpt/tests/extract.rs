@@ -5,7 +5,10 @@ mod tests {
     use insta::assert_snapshot;
     use tempfile::TempDir;
 
-    use crate::common::{run_cli, snapshot_settings, write_silent_wav, TestDaemon};
+    use crate::common::{
+        assert_non_silent_wav, lock_inference, run_cli, snapshot_settings, strip_download_stage,
+        write_silent_wav, write_tone_wav, ModelHome, TestDaemon,
+    };
 
     #[test]
     fn rejects_non_extract_model() {
@@ -94,6 +97,62 @@ mod tests {
           - daemon.status (<DURATION>) [127.0.0.1:<PORT>]
         total: <DURATION>
         ");
+
+        daemon.stop();
+    }
+
+    #[test]
+    fn extracts_target_and_residual_with_sam_audio_small() {
+        let _inference = lock_inference();
+        let home = ModelHome::new();
+        let _guard = snapshot_settings(home.path()).bind_to_scope();
+        let (daemon, _) = TestDaemon::start(home.path(), &["--keep-alive", "0"]);
+
+        let input = home.path().join("tone.wav");
+        write_tone_wav(&input, 48_000, 48_000, 440.0);
+
+        let out = home.path().join("target.wav");
+        let residual = home.path().join("residual.wav");
+        let report = strip_download_stage(
+            run_cli(
+                home.path(),
+                &[
+                    "extract",
+                    input.to_str().unwrap(),
+                    "piano",
+                    "--model",
+                    "sam-audio-small",
+                    "--steps",
+                    "2",
+                    "--seed",
+                    "42",
+                    "--low-mem",
+                    "-o",
+                    out.to_str().unwrap(),
+                    "--residual",
+                    residual.to_str().unwrap(),
+                ],
+            )
+            .unwrap(),
+        );
+        assert_snapshot!(report, @"
+        outcome:
+          extract
+            model: sam-audio-small
+            output: <HOME>/target.wav
+            residual: <HOME>/residual.wav
+            audio: 48000 frames (48000 Hz, 1 ch)
+            daemon: connected
+        stages:
+          - daemon.connect (<DURATION>) [http://127.0.0.1:<PORT>]
+          - model.load (<DURATION>) [sam-audio-small]
+          - session.init (<DURATION>) [best/offline]
+          - inference (<DURATION>) [s2s/offline]
+          - output.write (<DURATION>) [<HOME>/target.wav]
+        total: <DURATION>
+        ");
+        assert_non_silent_wav(&out, 48_000, 1, 48_000);
+        assert_non_silent_wav(&residual, 48_000, 1, 48_000);
 
         daemon.stop();
     }

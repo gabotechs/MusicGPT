@@ -60,6 +60,10 @@ jobs:
         with:
           path: target/audiocpp-test-fixtures
           key: audiocpp-fixtures-${{ hashFiles('audiocpp-sys/tests/fixtures.rs') }}
+      - uses: actions/cache@v4
+        with:
+          path: target/musicgpt-test-models
+          key: musicgpt-test-models-v1
       - run: cargo test --workspace
       - name: Smoke-test cargo install
         shell: bash
