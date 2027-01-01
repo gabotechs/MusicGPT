@@ -67,66 +67,55 @@ confirm which crate(s) are being bumped before editing manifests.
    `audiocpp-sys` or `audiocpp`, also update the matching workspace
    path-dependency `version = "..."` in `audiocpp/Cargo.toml` and/or
    `music-gpt/Cargo.toml`.
-4. Refresh `Cargo.lock` and dry-run packaging:
+4. Refresh `Cargo.lock` and commit the version bump(s):
 
    ```sh
    cargo check --workspace
-   cargo package --locked -p audiocpp-sys
-   cargo package --locked --no-verify -p audiocpp
-   cargo package --locked --no-verify -p music-gpt
-   ```
-
-   `--no-verify` is needed for `audiocpp` and `music-gpt` whenever their newly
-   bumped workspace dependency is not yet live on crates.io; omit `--no-verify`
-   for crates whose dependencies are already published.
-
-5. Commit the version bump(s) and `Cargo.lock`, then push `main` to `origin`:
-
-   ```sh
    git add audiocpp-sys/Cargo.toml audiocpp/Cargo.toml music-gpt/Cargo.toml Cargo.lock
    git commit -m "Release v<version>"
-   git push origin main
    ```
 
    For standalone `audiocpp-sys` or `audiocpp` releases without `music-gpt`, use
    a crate-specific commit message (e.g. `Release audiocpp v<version>`).
 
-## 3. Publish to crates.io (Dependency Order)
+5. Dry-run publishing for the selected crate(s) (or `--workspace` when releasing
+   all three) to verify packaging and dependency resolution before pushing:
+
+   ```sh
+   cargo publish --dry-run --locked -p <crate>...
+   # or, when publishing all workspace crates:
+   cargo publish --dry-run --locked --workspace
+   ```
+
+6. Push `main` to `origin`:
+
+   ```sh
+   git push origin main
+   ```
+
+## 3. Publish to crates.io
 
 1. Ensure Cargo is authenticated with crates.io. Never ask the user to paste a
    crates.io token into chat — if credentials are missing or `cargo publish`
    fails with an auth error, ask the user to run `cargo login` interactively in
    a terminal.
-2. Publish crates in strict order (`audiocpp-sys` → `audiocpp` → `music-gpt`),
-   skipping versions already published on crates.io and waiting for each
-   upstream crate to appear in the index before publishing its dependents:
+2. Publish the bumped crate(s) with native Cargo workspace publishing (Cargo
+   handles topological ordering, verification, and waiting for crates.io
+   indexing automatically):
 
    ```sh
-   for crate in audiocpp-sys audiocpp music-gpt; do
-     version="$(cargo metadata --no-deps --format-version 1 | jq -r --arg name "$crate" '.packages[] | select(.name == $name) | .version')"
-     if curl -fsS -A "musicgpt-release" "https://crates.io/api/v1/crates/${crate}/${version}" >/dev/null 2>&1; then
-       echo "Skipping ${crate} v${version} (already published on crates.io)"
-       continue
-     fi
-
-     cargo publish --locked -p "${crate}"
-
-     if [[ "$crate" != "music-gpt" ]]; then
-       for _ in $(seq 1 30); do
-         if curl -fsS -A "musicgpt-release" "https://crates.io/api/v1/crates/${crate}/${version}" >/dev/null 2>&1; then
-           sleep 5
-           break
-         fi
-         sleep 3
-       done
-     fi
-   done
+   cargo publish --locked -p <crate>...
+   # or, when publishing all workspace crates:
+   cargo publish --locked --workspace
    ```
+
+   Only pass crates whose versions have not already been published — Cargo will
+   abort if a selected crate version already exists on crates.io.
 
 3. Verify every newly published version is live on crates.io:
 
    ```sh
-   curl -fsS -A "musicgpt-release" "https://crates.io/api/v1/crates/<crate>/<version>" >/dev/null
+   cargo info --registry crates-io <crate>@<version>
    ```
 
 ## 4. Tag & Create GitHub Release
