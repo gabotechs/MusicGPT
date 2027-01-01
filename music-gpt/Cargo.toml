@@ -1,0 +1,23 @@
+[package]
+name = "music-gpt"
+version = "2.0.0-alpha.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal local music generation CLI powered by audio.cpp"
+autotests = false
+
+[[bin]]
+name = "musicgpt"
+path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[dependencies]
+directories = "6"
+hf-hub = { version = "1.0", features = ["blocking"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
