@@ -33,10 +33,14 @@ This repository is organized as a Cargo workspace:
 - Do not reinvent the wheel. `audiocpp-sys` is strictly a plumbing layer on top of
   `audio.cpp` so its C ABI is callable from Rust.
 - Document every public entity briefly and concisely. Quality beats quantity.
-- The pinned upstream C header lives at `audiocpp-sys/include/audiocpp.h`, and
+- `audiocpp-sys/include/audiocpp.h` is vendored verbatim from the pinned
+  upstream `0xShug0/audio.cpp` release archive, and
   `audiocpp-sys/src/bindings.rs` is generated from it via:
   `cargo run -p audiocpp-sys --example generate_bindings --features bindgen`
   (pass `-- --check` to verify the checked-in bindings match the header).
+  To bump the pinned `audio.cpp` version: replace `audiocpp-sys/include/audiocpp.h`
+  with the header from the new release, update `UPSTREAM_VERSION` and the
+  archive names in `audiocpp-sys/src/loader.rs`, and regenerate `src/bindings.rs`.
 
 ### `audiocpp-sys`: The Thin Wrapper Layer
 
