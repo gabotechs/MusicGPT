@@ -303,6 +303,9 @@ async fn handle_extract(
 fn stream_inference_task(state: &ServerState, task: InferenceTask) -> Response {
     let (event_tx, event_rx) = tokio_mpsc::unbounded_channel();
     let sender = EventSender(event_tx);
+    if let Some(busy) = state.status.lock().unwrap().busy_model {
+        sender.spinner(&format!("Waiting for {busy}..."));
+    }
     if state.tx.send(WorkerJob::Run { task, sender }).is_err() {
         return (StatusCode::SERVICE_UNAVAILABLE, "daemon is shutting down").into_response();
     }

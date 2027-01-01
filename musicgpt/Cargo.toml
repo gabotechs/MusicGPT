@@ -34,6 +34,7 @@ directories = "6"
 futures-util = "0.3"
 hf-hub = { version = "1.0", features = ["blocking"] }
 hound = "3.5"
+indicatif = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

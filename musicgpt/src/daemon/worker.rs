@@ -14,6 +14,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::cli::{Backend, TimeAnchor};
 use crate::model_manager::{ModelId, ModelKind, ModelManager};
+use crate::progress::ProgressKind;
 
 use super::memory::{apply_memory_delta, current_process_memory};
 use super::protocol::{
@@ -36,6 +37,17 @@ impl EventSender {
     pub(super) fn log(&self, message: &str) {
         let _ = self.send(&StreamEvent::Log {
             message: message.to_string(),
+        });
+    }
+
+    pub(super) fn spinner(&self, message: &str) {
+        self.progress(message, ProgressKind::Spinner);
+    }
+
+    fn progress(&self, message: &str, kind: ProgressKind) {
+        let _ = self.send(&StreamEvent::Progress {
+            message: message.to_string(),
+            kind,
         });
     }
 
@@ -248,7 +260,9 @@ impl Worker {
                 if policy.input != StreamInputKind::None {
                     return Ok(false);
                 }
-                execute_stream(session, policy.output, &req, sender)?;
+                let label = format!("Generating with {}", params.model);
+                let target_ms = (params.secs * 1000.0).round() as u64;
+                execute_stream(session, policy.output, &req, sender, label, target_ms)?;
                 Ok(true)
             })?;
             if streamed {
@@ -263,6 +277,10 @@ impl Worker {
             low_mem: params.low_mem,
         };
         self.with_session(slot_idx, key, sender, |session| {
+            sender.spinner(&format!(
+                "Generating {}s with {}...",
+                params.secs, params.model
+            ));
             let t0 = Instant::now();
             let result = session.run(&req)?;
             let audio = result.audio()?;
@@ -309,6 +327,7 @@ impl Worker {
             low_mem: false,
         };
         self.with_session(slot_idx, key, sender, |session| {
+            sender.spinner(&format!("Analyzing audio with {}...", params.model));
             let t0 = Instant::now();
             session.prepare(&req)?;
             let answer = session.run(&req)?.text()?.text;
@@ -352,6 +371,7 @@ impl Worker {
             low_mem: params.low_mem,
         };
         self.with_session(slot_idx, key, sender, |session| {
+            sender.spinner(&format!("Extracting with {}...", params.model));
             let t0 = Instant::now();
             let result = session.run(&req)?;
             let target = match find_named_audio(&result, "target")? {
@@ -399,19 +419,22 @@ impl Worker {
                 .min_by_key(|(_, slot)| slot.last_used)
                 .unwrap();
             let evicted = self.slots.remove(lru_idx);
-            sender.log(&format!("Unloading {}...", evicted.id));
+            sender.spinner(&format!("Unloading {}...", evicted.id));
         }
 
-        sender.log(&format!("Loading {}...", model_id));
-        let t0 = Instant::now();
         let registry = match self.registry.as_mut() {
             Some(reg) => reg,
-            None => self.registry.insert(Registry::new()?),
+            None => {
+                sender.spinner("Initializing audio.cpp runtime...");
+                self.registry.insert(Registry::new()?)
+            }
         };
         let file_bytes = std::fs::metadata(&model_path)
             .map(|m| m.len())
             .unwrap_or(model_id.spec().approx_bytes);
         let mem_before = current_process_memory().map(|m| m.resident_bytes);
+        sender.spinner(&format!("Loading {model_id}..."));
+        let t0 = Instant::now();
         let model = registry.load_model(
             &model_path,
             Some(&ModelConfig::with_family(model_id.spec().audiocpp_family)),
@@ -444,8 +467,8 @@ impl Worker {
         slot.last_used = Instant::now();
         let mem_before = current_process_memory().map(|m| m.resident_bytes);
         if !slot.sessions.contains_key(&key) {
-            sender.log(&format!(
-                "Initializing {} session ({}/{})...",
+            sender.spinner(&format!(
+                "Initializing {} ({}/{})...",
                 slot.id,
                 key.backend.as_str(),
                 key.mode
@@ -487,25 +510,26 @@ fn ensure_downloaded(
     sender: &EventSender,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let spec = model_id.spec();
+    let label = format!("Downloading {}", spec.display_name);
     let needed_download = !manager.is_installed(model_id);
     if needed_download {
-        sender.log(&format!("Downloading {}...", spec.display_name));
+        sender.spinner(&label);
     }
     let t0 = Instant::now();
-    let last_bucket = AtomicU64::new(0);
+    let last_tick = AtomicU64::new(0);
     let progress_sender = sender.clone();
     let path = manager.download(model_id, move |p| {
-        let bucket = p.downloaded_bytes / (100 * 1024 * 1024);
-        if bucket > last_bucket.fetch_max(bucket, Ordering::Relaxed) {
-            if p.total_bytes > 0 {
-                progress_sender.log(&format!(
-                    "  {:.0} / {:.0} MB",
-                    p.downloaded_bytes as f64 / 1e6,
-                    p.total_bytes as f64 / 1e6
-                ));
-            } else {
-                progress_sender.log(&format!("  {:.0} MB", p.downloaded_bytes as f64 / 1e6));
-            }
+        let tick = t0.elapsed().as_millis() as u64 / 50;
+        let is_edge =
+            p.downloaded_bytes == 0 || (p.total_bytes > 0 && p.downloaded_bytes >= p.total_bytes);
+        if is_edge || tick > last_tick.fetch_max(tick, Ordering::Relaxed) {
+            progress_sender.progress(
+                &label,
+                ProgressKind::Bytes {
+                    current: p.downloaded_bytes,
+                    total: (p.total_bytes > 0).then_some(p.total_bytes),
+                },
+            );
         }
     })?;
     if needed_download {
@@ -589,6 +613,8 @@ fn find_named_audio<'a>(
 
 struct StreamState {
     sender: EventSender,
+    label: String,
+    target_ms: u64,
     started: Instant,
     chunks: usize,
     frames: u64,
@@ -605,10 +631,21 @@ impl StreamState {
         if self.ttfa.is_none() {
             self.ttfa = Some(self.started.elapsed());
         }
-        self.format = Some((audio.sample_rate as u32, audio.channels as u16));
+        let sr = audio.sample_rate as u32;
+        self.format = Some((sr, audio.channels as u16));
         self.chunks += 1;
         if self.sender.send_audio(audio, false) {
             self.frames += audio.frames as u64;
+            if sr > 0 {
+                let emitted_ms = self.frames * 1000 / sr as u64;
+                self.sender.progress(
+                    &self.label,
+                    ProgressKind::AudioMs {
+                        current: emitted_ms,
+                        total: self.target_ms,
+                    },
+                );
+            }
         } else {
             self.closed = true;
         }
@@ -631,11 +668,22 @@ fn execute_stream(
     output_kind: StreamOutputKind,
     req: &Request,
     sender: &EventSender,
+    label: String,
+    target_ms: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    sender.progress(
+        &label,
+        ProgressKind::AudioMs {
+            current: 0,
+            total: target_ms,
+        },
+    );
     session.prepare(req)?;
     let started = Instant::now();
     let mut state = StreamState {
         sender: sender.clone(),
+        label,
+        target_ms,
         started,
         chunks: 0,
         frames: 0,
