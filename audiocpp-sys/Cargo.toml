@@ -1,0 +1,24 @@
+[package]
+name = "audiocpp-sys"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Low-level 1:1 FFI bindings to audio.cpp using cxx"
+links = "audiocpp"
+autotests = false
+
+[features]
+default = []
+cuda = []
+vulkan = []
+
+[dependencies]
+cxx = "1.0"
+
+[build-dependencies]
+cxx-build = "1.0"
+flate2 = "1.0"
+reqwest = { version = "0.12", features = ["blocking"] }
+tar = "0.4"
+which = "7.0"
+zip = "2.2"
