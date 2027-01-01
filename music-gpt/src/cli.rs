@@ -3,7 +3,11 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
 
+use crate::daemon::{
+    DEFAULT_KEEP_ALIVE_SECS, DEFAULT_LISTEN_ADDR, DEFAULT_MAX_LOADED_MODELS,
+};
 use crate::model_manager::ModelId;
 
 const DEFAULT_OUTPUT: &str = "musicgpt-generated.wav";
@@ -12,8 +16,9 @@ const DEFAULT_ASK_QUESTION: &str =
     "Describe the instruments, genre, tempo, and mood of this music.";
 
 /// Compute backend passed to `audio.cpp`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum Backend {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Backend {
     #[default]
     Best,
     Cpu,
@@ -24,7 +29,7 @@ pub enum Backend {
 
 impl Backend {
     /// Backend identifier expected by `audio.cpp`'s `BackendConfig`.
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Backend::Best => "best",
             Backend::Cpu => "cpu",
@@ -37,25 +42,30 @@ impl Backend {
 
 /// Resolved destination for generated WAV audio.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutputTarget {
+pub(crate) enum OutputTarget {
     Stdout,
     File(PathBuf),
 }
 
 /// Resolved source for an optional `--audio` conditioning input.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AudioInput {
+pub(crate) enum AudioInput {
     Stdin,
     File(PathBuf),
 }
 
 /// Top-level subcommands.
 #[derive(Debug, Clone, PartialEq, Subcommand)]
-pub enum Command {
+pub(crate) enum Command {
     /// Ask a question about a `.wav` file (or WAV bytes on stdin) and print the answer to stdout.
     Ask(AskArgs),
     /// Extract or isolate a described sound/instrument from a `.wav` file (or stdin).
     Extract(ExtractArgs),
+    /// Manage the local background daemon that keeps models warm in memory.
+    Daemon {
+        #[command(subcommand)]
+        action: Option<DaemonAction>,
+    },
     /// List available models or configure default models.
     Models {
         #[command(subcommand)]
@@ -63,17 +73,58 @@ pub enum Command {
     },
 }
 
+/// Subcommands under `musicgpt daemon`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub(crate) enum DaemonAction {
+    /// Show whether the daemon is running and which models are resident in memory.
+    Status,
+    /// Start the local daemon (detached in the background unless `--foreground` is passed).
+    Start {
+        /// Run in the foreground instead of detaching into the background.
+        #[arg(long)]
+        foreground: bool,
+
+        /// Loopback TCP address to bind (`127.0.0.1:0` picks an ephemeral port).
+        #[arg(long, default_value = DEFAULT_LISTEN_ADDR)]
+        listen: String,
+
+        /// Seconds to keep an idle model loaded in memory (`0` keeps models loaded forever).
+        #[arg(long, default_value_t = DEFAULT_KEEP_ALIVE_SECS)]
+        keep_alive: u64,
+
+        /// Maximum number of models kept resident simultaneously (LRU eviction on overflow).
+        #[arg(long, default_value_t = DEFAULT_MAX_LOADED_MODELS, value_parser = parse_positive_usize)]
+        max_models: usize,
+
+        /// Exit the daemon after this many seconds of total inactivity with no models loaded.
+        #[arg(long)]
+        idle_exit: Option<u64>,
+
+        /// Print `audio.cpp` runtime logs to stderr (useful with `--foreground`).
+        #[arg(short, long)]
+        verbose: bool,
+    },
+    /// Unload a specific model (or all models) from memory while keeping the daemon running.
+    Unload {
+        /// Model to unload. Omit to unload all resident models.
+        #[arg(value_enum)]
+        model: Option<ModelId>,
+    },
+    /// Gracefully stop the running daemon.
+    Stop,
+}
+
 /// Positive (`+`) or negative (`-`) temporal anchor span in seconds for SAM Audio.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TimeAnchor {
-    pub positive: bool,
-    pub start: f32,
-    pub end: f32,
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TimeAnchor {
+    pub(crate) positive: bool,
+    pub(crate) start: f32,
+    pub(crate) end: f32,
 }
 
 impl TimeAnchor {
     /// Serializes anchors to the JSON array expected by `sam_audio` (`[["+",0.5,2.0], ...]`).
-    pub fn to_json(anchors: &[Self]) -> String {
+    pub(crate) fn to_json(anchors: &[Self]) -> String {
         let items: Vec<serde_json::Value> = anchors
             .iter()
             .map(|a| {
@@ -120,73 +171,73 @@ impl FromStr for TimeAnchor {
 
 /// Arguments for `musicgpt extract`.
 #[derive(Debug, Clone, PartialEq, clap::Args)]
-pub struct ExtractArgs {
+pub(crate) struct ExtractArgs {
     /// Input `.wav` file path, or `-` to read WAV bytes from stdin.
-    pub audio: PathBuf,
+    pub(crate) audio: PathBuf,
 
     /// Text description of the sound or instrument to extract (e.g. "drums", "synth lead").
-    pub prompt: String,
+    pub(crate) prompt: String,
 
     /// Extraction model to use (overrides `default_extract_model` in `~/.musicgpt/config.json`).
     #[arg(short, long, value_enum)]
-    pub model: Option<ModelId>,
+    pub(crate) model: Option<ModelId>,
 
     /// Output `.wav` path, or `-` to write WAV bytes to stdout.
     /// Defaults to stdout when piped, otherwise `musicgpt-extracted.wav`.
     #[arg(short, long)]
-    pub output: Option<PathBuf>,
+    pub(crate) output: Option<PathBuf>,
 
     /// Optional `.wav` path to also save the residual (everything except the extracted sound).
     #[arg(long)]
-    pub residual: Option<PathBuf>,
+    pub(crate) residual: Option<PathBuf>,
 
     /// Optional start time in seconds to slice from the input audio before extracting.
     #[arg(long, value_parser = parse_non_negative_secs)]
-    pub start: Option<f32>,
+    pub(crate) start: Option<f32>,
 
     /// Optional end time in seconds to slice from the input audio before extracting.
     #[arg(long, value_parser = parse_positive_secs)]
-    pub end: Option<f32>,
+    pub(crate) end: Option<f32>,
 
     /// Temporal anchor span (`[+|-]START..END` in seconds, relative to the audio sent to the model).
     /// Repeatable; `+` marks where the target is present, `-` marks sounds to exclude.
     #[arg(long = "anchor", value_name = "SPAN", allow_hyphen_values = true)]
-    pub anchors: Vec<TimeAnchor>,
+    pub(crate) anchors: Vec<TimeAnchor>,
 
     /// Diffusion solver steps (defaults to the model's built-in setting, 16 for SAM Audio).
     #[arg(long, value_parser = parse_positive_steps)]
-    pub steps: Option<u32>,
+    pub(crate) steps: Option<u32>,
 
     /// Optional random seed for reproducible output.
     #[arg(long)]
-    pub seed: Option<u32>,
+    pub(crate) seed: Option<u32>,
 
     /// Inference compute backend.
     #[arg(long, value_enum, default_value_t = Backend::Best)]
-    pub backend: Backend,
+    pub(crate) backend: Backend,
 
     /// Enable bounded-memory tiled execution for longer recordings.
     #[arg(long)]
-    pub low_mem: bool,
+    pub(crate) low_mem: bool,
 
     /// Print `audio.cpp` runtime logs to stderr.
     #[arg(short, long)]
-    pub verbose: bool,
+    pub(crate) verbose: bool,
 }
 
 impl ExtractArgs {
     /// Resolves the `audio` input into stdin or a file path.
-    pub fn audio_input(&self) -> AudioInput {
+    pub(crate) fn audio_input(&self) -> AudioInput {
         resolve_audio_input(&self.audio)
     }
 
     /// Resolves where to write the extracted WAV using the current process's stdout TTY state.
-    pub fn output_target(&self) -> OutputTarget {
+    pub(crate) fn output_target(&self) -> OutputTarget {
         self.resolve_output_target(std::io::stdout().is_terminal())
     }
 
     /// Resolves the output destination given whether stdout is attached to a terminal.
-    pub fn resolve_output_target(&self, stdout_is_tty: bool) -> OutputTarget {
+    fn resolve_output_target(&self, stdout_is_tty: bool) -> OutputTarget {
         resolve_output_target(
             self.output.as_deref(),
             stdout_is_tty,
@@ -197,45 +248,45 @@ impl ExtractArgs {
 
 /// Arguments for `musicgpt ask`.
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
-pub struct AskArgs {
+pub(crate) struct AskArgs {
     /// Input `.wav` file path, or `-` to read WAV bytes from stdin.
-    pub audio: PathBuf,
+    pub(crate) audio: PathBuf,
 
     /// Question or instruction about the audio.
     #[arg(default_value = DEFAULT_ASK_QUESTION)]
-    pub question: String,
+    pub(crate) question: String,
 
     /// Audio Q&A model to use (overrides `default_ask_model` in `~/.musicgpt/config.json`).
     #[arg(short, long, value_enum)]
-    pub model: Option<ModelId>,
+    pub(crate) model: Option<ModelId>,
 
     /// Maximum tokens to generate in the text response.
     #[arg(long)]
-    pub max_tokens: Option<u32>,
+    pub(crate) max_tokens: Option<u32>,
 
     /// Optional random seed for reproducible output.
     #[arg(long)]
-    pub seed: Option<u32>,
+    pub(crate) seed: Option<u32>,
 
     /// Inference compute backend.
     #[arg(long, value_enum, default_value_t = Backend::Best)]
-    pub backend: Backend,
+    pub(crate) backend: Backend,
 
     /// Print `audio.cpp` runtime logs to stderr.
     #[arg(short, long)]
-    pub verbose: bool,
+    pub(crate) verbose: bool,
 }
 
 impl AskArgs {
     /// Resolves the `audio` input into stdin or a file path.
-    pub fn audio_input(&self) -> AudioInput {
+    pub(crate) fn audio_input(&self) -> AudioInput {
         resolve_audio_input(&self.audio)
     }
 }
 
 /// Subcommands under `musicgpt models`.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
-pub enum ModelsAction {
+pub(crate) enum ModelsAction {
     /// List all available models with descriptions, capabilities, and sample usage.
     List,
     /// Show, pick interactively, or set the default model in `~/.musicgpt/config.json`.
@@ -248,69 +299,73 @@ pub enum ModelsAction {
 
 /// Generate music locally from text and audio prompts using `audio.cpp`.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "musicgpt", version, about, args_conflicts_with_subcommands = true)]
+#[command(name = "musicgpt", version, about)]
 pub struct Args {
+    /// Override the MusicGPT data directory (defaults to `$MUSICGPT_HOME` or `~/.musicgpt`).
+    #[arg(long, global = true, value_name = "DIR")]
+    pub(crate) home: Option<PathBuf>,
+
     #[command(subcommand)]
-    pub command: Option<Command>,
+    pub(crate) command: Option<Command>,
 
     /// Text prompt describing the music to generate.
-    pub prompt: Option<String>,
+    pub(crate) prompt: Option<String>,
 
     /// Model to use for generation (overrides default in `~/.musicgpt/config.json`).
     #[arg(short, long, value_enum)]
-    pub model: Option<ModelId>,
+    pub(crate) model: Option<ModelId>,
 
     /// Duration of generated audio in seconds.
     #[arg(short, long, default_value_t = 10.0, value_parser = parse_positive_secs)]
-    pub secs: f32,
+    pub(crate) secs: f32,
 
     /// Output `.wav` path, or `-` to write WAV bytes to stdout.
     /// Defaults to stdout when piped, otherwise `musicgpt-generated.wav`.
     #[arg(short, long)]
-    pub output: Option<PathBuf>,
+    pub(crate) output: Option<PathBuf>,
 
     /// Input `.wav` file for audio-conditioned generation, or `-` to read from stdin.
     #[arg(short, long)]
-    pub audio: Option<PathBuf>,
+    pub(crate) audio: Option<PathBuf>,
 
     /// How strongly to depart from `--audio` (`0.0` stays close, `1.0` ignores input).
     #[arg(long, default_value_t = 0.5, value_parser = parse_strength)]
-    pub strength: f32,
+    pub(crate) strength: f32,
 
     /// Optional vocal lyrics (for vocal models such as `ace-step-1.5-turbo` and `ace-music-v1-flash`).
     #[arg(long)]
-    pub lyrics: Option<String>,
+    pub(crate) lyrics: Option<String>,
 
     /// Optional random seed for reproducible generation.
     #[arg(long)]
-    pub seed: Option<u32>,
+    pub(crate) seed: Option<u32>,
 
     /// Inference compute backend.
     #[arg(long, value_enum, default_value_t = Backend::Best)]
-    pub backend: Backend,
+    pub(crate) backend: Backend,
 
     /// Release intermediate buffers between stages to reduce peak RAM/VRAM on larger models.
     #[arg(long)]
-    pub low_mem: bool,
+    pub(crate) low_mem: bool,
 
     /// Print `audio.cpp` runtime logs to stderr.
     #[arg(short, long)]
-    pub verbose: bool,
+    pub(crate) verbose: bool,
 }
 
 impl Args {
     /// Resolves where to write the generated WAV using the current process's stdout TTY state.
-    pub fn output_target(&self) -> OutputTarget {
+    pub(crate) fn output_target(&self) -> OutputTarget {
         self.resolve_output_target(std::io::stdout().is_terminal())
     }
 
     /// Resolves the output destination given whether stdout is attached to a terminal.
-    pub fn resolve_output_target(&self, stdout_is_tty: bool) -> OutputTarget {
+    fn resolve_output_target(&self, stdout_is_tty: bool) -> OutputTarget {
         resolve_output_target(self.output.as_deref(), stdout_is_tty, DEFAULT_OUTPUT)
     }
 
     /// Resolves the optional `--audio` input into stdin or a file path.
-    pub fn audio_input(&self) -> Option<AudioInput> {
+    pub(crate) fn audio_input(&self) -> Option<AudioInput> {
         self.audio.as_deref().map(resolve_audio_input)
     }
 }
@@ -356,6 +411,14 @@ fn parse_positive_steps(s: &str) -> Result<u32, String> {
     let v: u32 = s.parse().map_err(|_| format!("invalid steps '{s}'"))?;
     if v == 0 {
         return Err("steps must be greater than 0".to_string());
+    }
+    Ok(v)
+}
+
+fn parse_positive_usize(s: &str) -> Result<usize, String> {
+    let v: usize = s.parse().map_err(|_| format!("invalid count '{s}'"))?;
+    if v == 0 {
+        return Err("value must be greater than 0".to_string());
     }
     Ok(v)
 }
@@ -615,6 +678,60 @@ mod tests {
     }
 
     #[test]
+    fn parses_daemon_subcommands() {
+        let default_status = Args::try_parse_from(["musicgpt", "daemon"]).unwrap();
+        assert_eq!(default_status.command, Some(Command::Daemon { action: None }));
+
+        let start = Args::try_parse_from([
+            "musicgpt",
+            "daemon",
+            "start",
+            "--foreground",
+            "--listen",
+            "127.0.0.1:11435",
+            "--keep-alive",
+            "0",
+            "--max-models",
+            "2",
+            "--idle-exit",
+            "900",
+        ])
+        .unwrap();
+        assert_eq!(
+            start.command,
+            Some(Command::Daemon {
+                action: Some(DaemonAction::Start {
+                    foreground: true,
+                    listen: "127.0.0.1:11435".to_string(),
+                    keep_alive: 0,
+                    max_models: 2,
+                    idle_exit: Some(900),
+                    verbose: false,
+                })
+            })
+        );
+
+        let unload =
+            Args::try_parse_from(["musicgpt", "daemon", "unload", "sam-audio-small"]).unwrap();
+        assert_eq!(
+            unload.command,
+            Some(Command::Daemon {
+                action: Some(DaemonAction::Unload {
+                    model: Some(ModelId::SamAudioSmall)
+                })
+            })
+        );
+
+        let stop = Args::try_parse_from(["musicgpt", "daemon", "stop"]).unwrap();
+        assert_eq!(
+            stop.command,
+            Some(Command::Daemon {
+                action: Some(DaemonAction::Stop)
+            })
+        );
+    }
+
+    #[test]
     fn rejects_invalid_numeric_flags() {
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "0"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "-5"]).is_err());
@@ -624,5 +741,6 @@ mod tests {
         assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--steps", "0"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--anchor", "+2.0..1.0"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--anchor", "bad"]).is_err());
+        assert!(Args::try_parse_from(["musicgpt", "daemon", "start", "--max-models", "0"]).is_err());
     }
 }

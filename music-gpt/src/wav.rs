@@ -5,15 +5,15 @@ use hound::{SampleFormat, WavReader};
 
 /// Owned interleaved float32 PCM audio buffer.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AudioBuffer {
-    pub samples: Vec<f32>,
-    pub sample_rate: u32,
-    pub channels: u16,
+pub(crate) struct AudioBuffer {
+    pub(crate) samples: Vec<f32>,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u16,
 }
 
 impl AudioBuffer {
     /// Total number of per-channel PCM frames in this buffer.
-    pub fn frames(&self) -> usize {
+    pub(crate) fn frames(&self) -> usize {
         if self.channels == 0 {
             0
         } else {
@@ -21,8 +21,18 @@ impl AudioBuffer {
         }
     }
 
+    /// Borrows this buffer as an [`AudioView`] for `audiocpp` / WAV encoding APIs.
+    pub(crate) fn as_view(&self) -> AudioView<'_> {
+        AudioView {
+            samples: &self.samples,
+            frames: self.frames(),
+            sample_rate: self.sample_rate as i32,
+            channels: self.channels as i32,
+        }
+    }
+
     /// Slices the buffer to `[start_sec, end_sec)` in seconds, clamping `end_sec` to the audio length.
-    pub fn slice(&self, start_sec: Option<f32>, end_sec: Option<f32>) -> Result<Self, WavError> {
+    pub(crate) fn slice(&self, start_sec: Option<f32>, end_sec: Option<f32>) -> Result<Self, WavError> {
         let ch = self.channels as usize;
         if ch == 0 || self.sample_rate == 0 {
             return Err(WavError::InvalidSlice("audio buffer has no samples".into()));
@@ -62,7 +72,7 @@ impl AudioBuffer {
 
 /// Errors produced when decoding or encoding WAV audio.
 #[derive(Debug, thiserror::Error)]
-pub enum WavError {
+pub(crate) enum WavError {
     #[error("wav codec error: {0}")]
     Hound(#[from] hound::Error),
     #[error("unsupported wav bit depth: {0}")]
@@ -75,8 +85,17 @@ pub enum WavError {
     Io(#[from] io::Error),
 }
 
+impl From<WavError> for io::Error {
+    fn from(err: WavError) -> Self {
+        match err {
+            WavError::Io(io_err) => io_err,
+            other => io::Error::other(other),
+        }
+    }
+}
+
 /// Decodes a WAV stream (integer PCM or 32-bit float) into normalized `[-1.0, 1.0]` f32 samples.
-pub fn read_wav<R: Read>(reader: R) -> Result<AudioBuffer, WavError> {
+pub(crate) fn read_wav<R: Read>(reader: R) -> Result<AudioBuffer, WavError> {
     let wav = WavReader::new(reader)?;
     let spec = wav.spec();
     let samples = match (spec.sample_format, spec.bits_per_sample) {
@@ -97,7 +116,7 @@ pub fn read_wav<R: Read>(reader: R) -> Result<AudioBuffer, WavError> {
 }
 
 /// Encodes `audio` as 16-bit PCM WAV bytes with exact header lengths and writes them to `writer`.
-pub fn write_wav<W: Write>(writer: W, audio: AudioView<'_>) -> Result<(), WavError> {
+pub(crate) fn write_wav<W: Write>(writer: W, audio: AudioView<'_>) -> Result<(), WavError> {
     let mut out = BufWriter::new(writer);
     let data_bytes = u32::try_from(audio.samples.len() * 2).unwrap_or(u32::MAX);
     write_wav_header(
@@ -116,7 +135,7 @@ pub fn write_wav<W: Write>(writer: W, audio: AudioView<'_>) -> Result<(), WavErr
 /// Emits a standard streaming RIFF/WAV header (`0xFFFFFFFF` sizes) on the first chunk so
 /// non-seekable pipes (`stdout`) can be consumed immediately. Call [`Self::finish_seekable`]
 /// for files to patch exact RIFF/data byte lengths on completion.
-pub struct StreamingWavWriter<W: Write> {
+pub(crate) struct StreamingWavWriter<W: Write> {
     writer: BufWriter<W>,
     format: Option<(u32, u16)>,
     frames_written: u64,
@@ -125,7 +144,7 @@ pub struct StreamingWavWriter<W: Write> {
 
 impl<W: Write> StreamingWavWriter<W> {
     /// Wraps `writer` for incremental WAV encoding.
-    pub fn new(writer: W) -> Self {
+    pub(crate) fn new(writer: W) -> Self {
         Self {
             writer: BufWriter::new(writer),
             format: None,
@@ -135,7 +154,7 @@ impl<W: Write> StreamingWavWriter<W> {
     }
 
     /// Writes and flushes one interleaved f32 PCM chunk.
-    pub fn write_chunk(&mut self, audio: AudioView<'_>) -> Result<(), WavError> {
+    pub(crate) fn write_chunk(&mut self, audio: AudioView<'_>) -> Result<(), WavError> {
         if audio.samples.is_empty() {
             return Ok(());
         }
@@ -156,17 +175,17 @@ impl<W: Write> StreamingWavWriter<W> {
     }
 
     /// Audio format `(sample_rate, channels)` observed on the stream, if any chunks were written.
-    pub fn format(&self) -> Option<(u32, u16)> {
+    pub(crate) fn format(&self) -> Option<(u32, u16)> {
         self.format
     }
 
     /// Total frames written so far.
-    pub fn frames_written(&self) -> u64 {
+    pub(crate) fn frames_written(&self) -> u64 {
         self.frames_written
     }
 
     /// Flushes a non-seekable stream (such as `stdout`), leaving streaming `0xFFFFFFFF` sizes.
-    pub fn finish_stream(mut self) -> Result<(), WavError> {
+    pub(crate) fn finish_stream(mut self) -> Result<(), WavError> {
         self.writer.flush()?;
         Ok(())
     }
@@ -174,7 +193,7 @@ impl<W: Write> StreamingWavWriter<W> {
 
 impl<W: Write + Seek> StreamingWavWriter<W> {
     /// Flushes and patches the RIFF/data header lengths on a seekable file.
-    pub fn finish_seekable(mut self) -> Result<(), WavError> {
+    pub(crate) fn finish_seekable(mut self) -> Result<(), WavError> {
         self.writer.flush()?;
         if self.format.is_some() {
             let mut inner = self.writer.into_inner().map_err(|e| e.into_error())?;

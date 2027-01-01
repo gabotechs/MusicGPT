@@ -1,18 +1,15 @@
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use clap::ValueEnum;
 use hf_hub::progress::{DownloadEvent, Progress, ProgressEvent, ProgressHandler};
 use hf_hub::HFClientSync;
 use serde::{Deserialize, Serialize};
 
-use crate::config;
-
 /// High-level workflow category for a built-in model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelKind {
+pub(crate) enum ModelKind {
     Generate,
     Ask,
     Extract,
@@ -20,7 +17,7 @@ pub enum ModelKind {
 
 /// Supported built-in models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum, Serialize, Deserialize)]
-pub enum ModelId {
+pub(crate) enum ModelId {
     #[default]
     #[value(name = "stable-audio-3-small")]
     #[serde(rename = "stable-audio-3-small")]
@@ -59,13 +56,13 @@ pub enum ModelId {
 
 impl ModelId {
     /// Default model for `musicgpt ask`.
-    pub const DEFAULT_ASK: ModelId = ModelId::AudioFlamingoNext;
+    pub(crate) const DEFAULT_ASK: ModelId = ModelId::AudioFlamingoNext;
 
     /// Default model for `musicgpt extract`.
-    pub const DEFAULT_EXTRACT: ModelId = ModelId::SamAudioSmall;
+    pub(crate) const DEFAULT_EXTRACT: ModelId = ModelId::SamAudioSmall;
 
     /// All built-in models in display order.
-    pub const ALL: &'static [ModelId] = &[
+    pub(crate) const ALL: &'static [ModelId] = &[
         ModelId::StableAudio3Small,
         ModelId::StableAudio3Medium,
         ModelId::MagentaRt2Small,
@@ -80,7 +77,7 @@ impl ModelId {
     ];
 
     /// Static metadata for this model.
-    pub const fn spec(self) -> &'static ModelSpec {
+    pub(crate) const fn spec(self) -> &'static ModelSpec {
         match self {
             ModelId::StableAudio3Small => &STABLE_AUDIO_3_SMALL,
             ModelId::StableAudio3Medium => &STABLE_AUDIO_3_MEDIUM,
@@ -95,6 +92,26 @@ impl ModelId {
             ModelId::SamAudioLarge => &SAM_AUDIO_LARGE,
         }
     }
+
+    /// Validates that this model supports the expected high-level workflow kind.
+    pub(crate) fn validate_kind(self, expected: ModelKind) -> Result<(), String> {
+        match (expected, self.spec().kind) {
+            (a, b) if a == b => Ok(()),
+            (ModelKind::Generate, ModelKind::Ask) => Err(format!(
+                "'{self}' is an audio Q&A model; use `musicgpt ask <audio> <question> --model {self}`"
+            )),
+            (ModelKind::Generate, ModelKind::Extract) => Err(format!(
+                "'{self}' is an audio extraction model; use `musicgpt extract <audio> <prompt> --model {self}`"
+            )),
+            (ModelKind::Ask, _) => Err(format!(
+                "'{self}' is not an audio Q&A model; use `audio-flamingo-next` or `music-flamingo-2601` with `musicgpt ask`"
+            )),
+            (ModelKind::Extract, _) => Err(format!(
+                "'{self}' is not an extraction model; use `sam-audio-small`, `sam-audio-base`, or `sam-audio-large` with `musicgpt extract`"
+            )),
+            _ => unreachable!(),
+        }
+    }
 }
 
 impl fmt::Display for ModelId {
@@ -103,34 +120,23 @@ impl fmt::Display for ModelId {
     }
 }
 
-impl FromStr for ModelId {
-    type Err = ModelError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|id| id.spec().slug == s)
-            .ok_or_else(|| ModelError::UnknownModel(s.to_string()))
-    }
-}
-
 /// Static descriptor for a downloadable model checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModelSpec {
-    pub id: ModelId,
-    pub kind: ModelKind,
-    pub slug: &'static str,
-    pub display_name: &'static str,
-    pub description: &'static str,
-    pub capabilities: &'static [&'static str],
-    pub example: &'static str,
-    pub audiocpp_family: &'static str,
-    pub hf_owner: &'static str,
-    pub hf_repo: &'static str,
-    pub hf_filename: &'static str,
-    pub local_filename: &'static str,
-    pub approx_bytes: u64,
+pub(crate) struct ModelSpec {
+    #[allow(dead_code)]
+    pub(crate) id: ModelId,
+    pub(crate) kind: ModelKind,
+    pub(crate) slug: &'static str,
+    pub(crate) display_name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) capabilities: &'static [&'static str],
+    pub(crate) example: &'static str,
+    pub(crate) audiocpp_family: &'static str,
+    pub(crate) hf_owner: &'static str,
+    pub(crate) hf_repo: &'static str,
+    pub(crate) hf_filename: &'static str,
+    pub(crate) local_filename: &'static str,
+    pub(crate) approx_bytes: u64,
 }
 
 const STABLE_AUDIO_3_SMALL: ModelSpec = ModelSpec {
@@ -311,18 +317,14 @@ const SAM_AUDIO_LARGE: ModelSpec = ModelSpec {
 
 /// Byte-level progress snapshot emitted during a model download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DownloadProgress {
-    pub downloaded_bytes: u64,
-    pub total_bytes: u64,
+pub(crate) struct DownloadProgress {
+    pub(crate) downloaded_bytes: u64,
+    pub(crate) total_bytes: u64,
 }
 
 /// Errors produced by [`ModelManager`].
 #[derive(Debug, thiserror::Error)]
-pub enum ModelError {
-    #[error("could not resolve musicgpt home directory")]
-    NoDataDir,
-    #[error("unknown model '{0}'")]
-    UnknownModel(String),
+pub(crate) enum ModelError {
     #[error("hugging face hub error: {0}")]
     Hub(#[from] hf_hub::HFError),
     #[error("filesystem error: {0}")]
@@ -334,25 +336,18 @@ pub enum ModelError {
 /// Models are stored in a flat per-model directory layout:
 /// `<models_dir>/<model-slug>/<local_filename>`.
 #[derive(Debug, Clone)]
-pub struct ModelManager {
+pub(crate) struct ModelManager {
     models_dir: PathBuf,
     client: HFClientSync,
 }
 
 impl ModelManager {
-    /// Creates a manager rooted in `<MUSICGPT_HOME>/models` (defaulting to `~/.musicgpt/models`).
-    pub fn new() -> Result<Self, ModelError> {
-        let home = config::home_dir().map_err(|_| ModelError::NoDataDir)?;
-        Self::with_dir(home.join("models"))
+    /// Creates a manager rooted in `<home>/models`.
+    pub(crate) fn in_home(home: &Path) -> Result<Self, ModelError> {
+        Ok(Self::with_client(home.join("models"), HFClientSync::new()?))
     }
 
-    /// Creates a manager storing models under `models_dir` using the default Hugging Face client.
-    pub fn with_dir(models_dir: impl Into<PathBuf>) -> Result<Self, ModelError> {
-        Ok(Self::with_client(models_dir, HFClientSync::new()?))
-    }
-
-    /// Creates a manager with an explicit models directory and preconfigured [`HFClientSync`].
-    pub fn with_client(models_dir: impl Into<PathBuf>, client: HFClientSync) -> Self {
+    fn with_client(models_dir: impl Into<PathBuf>, client: HFClientSync) -> Self {
         Self {
             models_dir: models_dir.into(),
             client,
@@ -360,56 +355,33 @@ impl ModelManager {
     }
 
     /// Root directory where all models are stored.
-    pub fn models_dir(&self) -> &Path {
+    pub(crate) fn models_dir(&self) -> &Path {
         &self.models_dir
     }
 
-    /// Directory reserved for a single model (`<models_dir>/<slug>`).
-    pub fn model_dir(&self, id: ModelId) -> PathBuf {
+    fn model_dir(&self, id: ModelId) -> PathBuf {
         self.models_dir.join(id.spec().slug)
     }
 
-    /// Expected local path of a model's checkpoint file.
-    pub fn model_path(&self, id: ModelId) -> PathBuf {
+    fn model_path(&self, id: ModelId) -> PathBuf {
         self.model_dir(id).join(id.spec().local_filename)
     }
 
     /// Returns `true` if the model checkpoint exists locally.
-    pub fn is_installed(&self, id: ModelId) -> bool {
+    pub(crate) fn is_installed(&self, id: ModelId) -> bool {
         self.model_path(id).is_file()
     }
 
-    /// Returns all built-in models currently installed on disk.
-    pub fn installed(&self) -> Vec<ModelId> {
-        ModelId::ALL
-            .iter()
-            .copied()
-            .filter(|&id| self.is_installed(id))
-            .collect()
-    }
-
-    /// Ensures the model is present locally, downloading it if missing.
-    pub fn ensure(&self, id: ModelId) -> Result<PathBuf, ModelError> {
-        self.download(id, false, |_| {})
-    }
-
-    /// Downloads the model from Hugging Face into its local directory.
+    /// Downloads the model from Hugging Face into its local directory if not already present.
     ///
-    /// When `force` is `false` and the checkpoint already exists locally, returns
-    /// its path immediately without hitting the network. Downloads are staged in a
-    /// temporary subdirectory and moved into place only on completion so partial
-    /// files are never mistaken for installed checkpoints.
-    pub fn download<F>(
-        &self,
-        id: ModelId,
-        force: bool,
-        on_progress: F,
-    ) -> Result<PathBuf, ModelError>
+    /// Downloads are staged in a temporary subdirectory and moved into place only on
+    /// completion so partial files are never mistaken for installed checkpoints.
+    pub(crate) fn download<F>(&self, id: ModelId, on_progress: F) -> Result<PathBuf, ModelError>
     where
         F: Fn(DownloadProgress) + Send + Sync + 'static,
     {
         let dest = self.model_path(id);
-        if !force && dest.is_file() {
+        if dest.is_file() {
             return Ok(dest);
         }
 
@@ -446,16 +418,6 @@ impl ModelManager {
         let _ = fs::remove_dir_all(&staging_dir);
         Ok(dest)
     }
-
-    /// Removes a model's local directory. Returns `true` if anything was deleted.
-    pub fn remove(&self, id: ModelId) -> Result<bool, ModelError> {
-        let dir = self.model_dir(id);
-        if !dir.exists() {
-            return Ok(false);
-        }
-        fs::remove_dir_all(&dir)?;
-        Ok(true)
-    }
 }
 
 struct ProgressBridge<F>(F);
@@ -490,6 +452,181 @@ where
                 total_bytes: *total_bytes,
             }),
             DownloadEvent::Complete => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    use hf_hub::HFClient;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn download_places_nested_hf_file_flat_and_reports_progress() {
+        let tmp = TempDir::new().unwrap();
+        let payload = b"GGUF-fake-stable-audio-weights".to_vec();
+        let server = MockHubServer::start(Some(payload.clone()));
+        let manager = manager_for(&tmp, &server);
+        let events = Arc::new(Mutex::new(Vec::<DownloadProgress>::new()));
+        let events_cb = Arc::clone(&events);
+
+        let path = manager
+            .download(ModelId::StableAudio3Small, move |p| {
+                events_cb.lock().unwrap().push(p);
+            })
+            .unwrap();
+
+        let expected = tmp
+            .path()
+            .join("stable-audio-3-small")
+            .join("stable-audio-3-small-music-q8_0.gguf");
+        assert_eq!(path, expected);
+        assert_eq!(fs::read(&path).unwrap(), payload);
+        assert!(!tmp
+            .path()
+            .join("stable-audio-3-small")
+            .join(".download")
+            .exists());
+        assert!(manager.is_installed(ModelId::StableAudio3Small));
+
+        let recorded = events.lock().unwrap();
+        assert!(!recorded.is_empty());
+        let last = recorded.last().unwrap();
+        assert_eq!(last.downloaded_bytes, payload.len() as u64);
+        assert_eq!(last.total_bytes, payload.len() as u64);
+    }
+
+    #[test]
+    fn download_reuses_installed_model_without_network_requests() {
+        let tmp = TempDir::new().unwrap();
+        let server = MockHubServer::start(Some(b"GGUF-magenta-v1".to_vec()));
+        let manager = manager_for(&tmp, &server);
+
+        let first = manager.download(ModelId::MagentaRt2Small, |_| {}).unwrap();
+        let requests_after_first = server.request_count();
+        let second = manager.download(ModelId::MagentaRt2Small, |_| {}).unwrap();
+
+        assert_eq!(first, second);
+        assert!(requests_after_first > 0);
+        assert_eq!(server.request_count(), requests_after_first);
+    }
+
+    #[test]
+    fn failed_download_leaves_no_partial_or_staging_files() {
+        let tmp = TempDir::new().unwrap();
+        let server = MockHubServer::start(None);
+        let manager = manager_for(&tmp, &server);
+
+        let err = manager.download(ModelId::AceStep15Turbo, |_| {}).unwrap_err();
+
+        assert!(matches!(err, ModelError::Hub(_)));
+        assert!(!manager.is_installed(ModelId::AceStep15Turbo));
+        assert!(!tmp
+            .path()
+            .join("ace-step-1.5-turbo")
+            .join(".download")
+            .exists());
+    }
+
+    fn manager_for(tmp: &TempDir, server: &MockHubServer) -> ModelManager {
+        let client = HFClient::builder()
+            .endpoint(server.endpoint())
+            .build()
+            .unwrap();
+        ModelManager::with_client(tmp.path(), HFClientSync::from_inner(client).unwrap())
+    }
+
+    struct MockHubServer {
+        endpoint: String,
+        requests: Arc<AtomicUsize>,
+        shutdown: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl MockHubServer {
+        fn start(payload: Option<Vec<u8>>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests = Arc::new(AtomicUsize::new(0));
+            let shutdown = Arc::new(AtomicBool::new(false));
+
+            let srv_requests = Arc::clone(&requests);
+            let srv_shutdown = Arc::clone(&shutdown);
+
+            let handle = thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    if srv_shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    srv_requests.fetch_add(1, Ordering::SeqCst);
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut request_line = String::new();
+                    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line == "\r\n" || line == "\n" {
+                            break;
+                        }
+                        line.clear();
+                    }
+
+                    let is_head = request_line.starts_with("HEAD ");
+                    let mut out = stream;
+                    match payload.as_deref() {
+                        Some(body) => {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"mock-etag\"\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = out.write_all(header.as_bytes());
+                            if !is_head {
+                                let _ = out.write_all(body);
+                            }
+                        }
+                        None => {
+                            let _ = out.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        }
+                    }
+                }
+            });
+
+            Self {
+                endpoint: format!("http://{addr}"),
+                requests,
+                shutdown,
+                handle: Some(handle),
+            }
+        }
+
+        fn endpoint(&self) -> &str {
+            &self.endpoint
+        }
+
+        fn request_count(&self) -> usize {
+            self.requests.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for MockHubServer {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::SeqCst);
+            let addr = self.endpoint.trim_start_matches("http://");
+            let _ = std::net::TcpStream::connect(addr);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
         }
     }
 }
