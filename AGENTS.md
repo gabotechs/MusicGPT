@@ -21,6 +21,11 @@ This repository is organized as a Cargo workspace:
 
 - Keep the code simple and concise. Less code is better. If you produce a large
   amount of boilerplate, iterate to simplify it.
+- Keep `mod.rs` files pure module plumbing (`mod` declarations and re-exports
+  only, no logic).
+- Keep visibility as narrow as possible: default to private, use `pub(super)`
+  or `pub(crate)` for internal seams, and never mark internals `pub` just to
+  test them.
 - Do not add comments that merely restate what is obvious in the code. Comment
   only non-obvious invariants, lifetimes, or `cxx` limitations.
 - Do not reinvent the wheel. `audiocpp-sys` is strictly a plumbing layer on top of
@@ -109,18 +114,35 @@ Rules for `audiocpp`:
   sessions, requests, results, streaming, batching, logging) so any `audio.cpp`
   caller can use `audiocpp` directly.
 
+### `music-gpt`: The End-User CLI & Daemon
+
+- **Minimal public contract:** `music-gpt/src/lib.rs` must publicly expose only
+  the CLI contract — `Args`, `run(&Args) -> Result<RunReport, ...>`, and the
+  structured runtime report types (`RunReport`, `StageMetric`, `RunOutcome`,
+  `LoadedModelMetric`). Every internal module (`cli`, `config`, `daemon`,
+  `model_manager`, `runner`, `wav`) stays private (`mod`).
+- **Observable runtime metrics:** `run(&Args)` returns `RunReport` (analogous to
+  database `EXPLAIN ANALYZE`) with wall-clock duration, ordered per-stage
+  timings (`daemon.*`, `model.*`, `session.*`, `inference`, `output.*`), and
+  command outcomes as part of the public contract.
+- **Single execution path through the daemon:** CLI inference commands always go
+  through the local loopback HTTP + NDJSON daemon (auto-spawning it when
+  needed). Do not maintain a parallel in-process inference path in the CLI.
+- **Standard protocols & idioms:** prefer standard HTTP + NDJSON over hand-rolled
+  wire protocols, and standard Rust `Iterator` streams over custom callback
+  indirection.
+
 ### Contributing tests
 
-- **Unit tests:** place focused tests for pure, single-module logic (CLI parsing,
-  validation, encoding/decoding, helpers) directly at the bottom of the module
-  in `#[cfg(test)] mod tests { ... }`.
-- **Integration tests:** place end-to-end, FFI, filesystem, or network tests
-  under `tests/` wired through a single `tests/main.rs` entrypoint
-  (`autotests = false`) so Cargo compiles one integration test binary. Wrap each
-  test file under `tests/` in `#[cfg(test)] mod tests { ... }`.
-- Keep test helpers minimal and call the functions under test directly.
-- Do not cheat to make a failing test pass; if an upstream issue or missing model
-  fixture prevents execution, `#[ignore]` it with a clear reason.
+Follow the repo testing skill at `.agents/skills/tests/SKILL.md`:
+
+- Test encapsulated modules with unit tests (`#[cfg(test)] mod tests`) through
+  their caller-facing interface — never make internals `pub` for tests.
+- Wire integration tests through a single `tests/main.rs` (`autotests = false`),
+  each wrapped in `#[cfg(test)] mod tests { ... }`.
+- Drive `music-gpt` integration tests exclusively through the CLI contract
+  (`Args::try_parse_from` + `music_gpt::run(&args)` with `--home <tempdir>`),
+  asserting on `RunReport` (`stages`, `outcome`) and observable side effects.
 - Running `cargo test -p audiocpp-sys` must work without manually setting
-  `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH`. If those are needed, fix
-  `audiocpp-sys/build.rs`.
+  `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH` (fix `audiocpp-sys/build.rs` if
+  needed).
