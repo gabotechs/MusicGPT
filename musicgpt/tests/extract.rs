@@ -127,6 +127,8 @@ mod tests {
                     "--seed",
                     "42",
                     "--low-mem",
+                    "--backend",
+                    "cpu",
                     "-o",
                     out.to_str().unwrap(),
                     "--residual",
@@ -146,7 +148,7 @@ mod tests {
         stages:
           - daemon.connect (<DURATION>) [http://127.0.0.1:<PORT>]
           - model.load (<DURATION>) [sam-audio-small]
-          - session.init (<DURATION>) [best/offline]
+          - session.init (<DURATION>) [cpu/offline]
           - inference (<DURATION>) [s2s/offline]
           - output.write (<DURATION>) [<HOME>/target.wav]
         total: <DURATION>

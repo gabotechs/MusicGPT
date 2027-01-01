@@ -65,6 +65,8 @@ mod tests {
                     "1",
                     "--seed",
                     "42",
+                    "--backend",
+                    "cpu",
                     "-o",
                     out_first.to_str().unwrap(),
                 ],
@@ -81,7 +83,7 @@ mod tests {
         stages:
           - daemon.connect (<DURATION>) [http://127.0.0.1:<PORT>]
           - model.load (<DURATION>) [stable-audio-3-small]
-          - session.init (<DURATION>) [best/offline]
+          - session.init (<DURATION>) [cpu/offline]
           - inference (<DURATION>) [gen/offline]
           - output.write (<DURATION>) [<HOME>/first.wav]
         total: <DURATION>
@@ -99,6 +101,8 @@ mod tests {
                 "1",
                 "--seed",
                 "7",
+                "--backend",
+                "cpu",
                 "-o",
                 out_second.to_str().unwrap(),
             ],
@@ -169,6 +173,8 @@ mod tests {
                     "2",
                     "--seed",
                     "42",
+                    "--backend",
+                    "cpu",
                     "-o",
                     out.to_str().unwrap(),
                 ],
@@ -185,7 +191,7 @@ mod tests {
         stages:
           - daemon.connect (<DURATION>) [http://127.0.0.1:<PORT>]
           - model.load (<DURATION>) [magenta-rt2-small]
-          - session.init (<DURATION>) [best/streaming]
+          - session.init (<DURATION>) [cpu/streaming]
           - inference (<DURATION>) [gen/streaming]
           - output.write (<DURATION>) [<HOME>/streamed.wav]
         total: <DURATION>
