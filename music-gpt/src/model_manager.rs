@@ -14,8 +14,14 @@ pub enum ModelId {
     #[default]
     #[value(name = "stable-audio-3-small")]
     StableAudio3Small,
+    #[value(name = "stable-audio-3-medium")]
+    StableAudio3Medium,
     #[value(name = "magenta-rt2-small")]
     MagentaRt2Small,
+    #[value(name = "magenta-rt2-base")]
+    MagentaRt2Base,
+    #[value(name = "ace-music-v1-flash")]
+    AceMusicV1Flash,
     #[value(name = "ace-step-1.5-turbo")]
     AceStep15Turbo,
 }
@@ -24,7 +30,10 @@ impl ModelId {
     /// All built-in models in display order.
     pub const ALL: &'static [ModelId] = &[
         ModelId::StableAudio3Small,
+        ModelId::StableAudio3Medium,
         ModelId::MagentaRt2Small,
+        ModelId::MagentaRt2Base,
+        ModelId::AceMusicV1Flash,
         ModelId::AceStep15Turbo,
     ];
 
@@ -32,7 +41,10 @@ impl ModelId {
     pub const fn spec(self) -> &'static ModelSpec {
         match self {
             ModelId::StableAudio3Small => &STABLE_AUDIO_3_SMALL,
+            ModelId::StableAudio3Medium => &STABLE_AUDIO_3_MEDIUM,
             ModelId::MagentaRt2Small => &MAGENTA_RT2_SMALL,
+            ModelId::MagentaRt2Base => &MAGENTA_RT2_BASE,
+            ModelId::AceMusicV1Flash => &ACE_MUSIC_V1_FLASH,
             ModelId::AceStep15Turbo => &ACE_STEP_15_TURBO,
         }
     }
@@ -82,6 +94,18 @@ const STABLE_AUDIO_3_SMALL: ModelSpec = ModelSpec {
     approx_bytes: 1_683_576_608,
 };
 
+const STABLE_AUDIO_3_MEDIUM: ModelSpec = ModelSpec {
+    id: ModelId::StableAudio3Medium,
+    slug: "stable-audio-3-medium",
+    display_name: "Stable Audio 3 Medium (Q8_0)",
+    audiocpp_family: "stable_audio",
+    hf_owner: "audio-cpp",
+    hf_repo: "audio.cpp-gguf",
+    hf_filename: "Stable-Audio-3-Medium-GGUF/stable-audio-3-medium-q8_0.gguf",
+    local_filename: "stable-audio-3-medium-q8_0.gguf",
+    approx_bytes: 3_582_601_408,
+};
+
 const MAGENTA_RT2_SMALL: ModelSpec = ModelSpec {
     id: ModelId::MagentaRt2Small,
     slug: "magenta-rt2-small",
@@ -92,6 +116,30 @@ const MAGENTA_RT2_SMALL: ModelSpec = ModelSpec {
     hf_filename: "magenta-rt2-small-q8_0.gguf",
     local_filename: "magenta-rt2-small-q8_0.gguf",
     approx_bytes: 1_326_277_984,
+};
+
+const MAGENTA_RT2_BASE: ModelSpec = ModelSpec {
+    id: ModelId::MagentaRt2Base,
+    slug: "magenta-rt2-base",
+    display_name: "Magenta RealTime 2 Base (Q8_0)",
+    audiocpp_family: "magenta_realtime_2",
+    hf_owner: "audio-cpp",
+    hf_repo: "Magenta-RealTime-2-GGUF",
+    hf_filename: "magenta-rt2-base-q8_0.gguf",
+    local_filename: "magenta-rt2-base-q8_0.gguf",
+    approx_bytes: 3_665_006_528,
+};
+
+const ACE_MUSIC_V1_FLASH: ModelSpec = ModelSpec {
+    id: ModelId::AceMusicV1Flash,
+    slug: "ace-music-v1-flash",
+    display_name: "ACE Music V1 Flash (Q4_0)",
+    audiocpp_family: "ace_music",
+    hf_owner: "audio-cpp",
+    hf_repo: "ACE-Music-V1-Flash-GGUF",
+    hf_filename: "ace-music-v1-flash-q4_0.gguf",
+    local_filename: "ace-music-v1-flash-q4_0.gguf",
+    approx_bytes: 4_889_680_864,
 };
 
 const ACE_STEP_15_TURBO: ModelSpec = ModelSpec {

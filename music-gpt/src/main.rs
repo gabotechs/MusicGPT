@@ -68,6 +68,9 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut req = Request::new();
     req.set_text(&args.prompt, None)?
         .set_option("duration_sec", &args.secs.to_string())?;
+    if let Some(lyrics) = args.lyrics.as_deref() {
+        req.set_option("lyrics", lyrics)?;
+    }
     if let Some(seed) = args.seed {
         req.set_option("seed", &seed.to_string())?;
     }
@@ -78,22 +81,54 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         };
         req.set_audio(&buf.samples, buf.sample_rate as i32, buf.channels as i32)?;
         match args.model {
-            ModelId::StableAudio3Small => {
+            ModelId::StableAudio3Small | ModelId::StableAudio3Medium => {
                 req.set_option("audio_input_kind", "init_audio")?
                     .set_option("init_noise_level", &args.strength.to_string())?;
             }
             ModelId::AceStep15Turbo => {
                 req.set_option("route", "cover")?;
             }
-            ModelId::MagentaRt2Small => {}
+            ModelId::MagentaRt2Small | ModelId::MagentaRt2Base | ModelId::AceMusicV1Flash => {}
         }
     }
 
     if model.supports("gen", "streaming") {
+        if args.model == ModelId::AceMusicV1Flash {
+            req.set_option("stream_chunk_policy", "grow")?;
+        }
         run_streaming(&model, args, threads, &req)
     } else {
         run_offline(&model, args, threads, &req)
     }
+}
+
+fn build_session(
+    model: &Model,
+    args: &Args,
+    mode: &str,
+    threads: i32,
+) -> Result<Session, audiocpp::Error> {
+    let mut builder = model
+        .session("gen", mode)
+        .backend(args.backend.as_str())
+        .threads(threads);
+    if args.low_mem {
+        match args.model {
+            ModelId::StableAudio3Small | ModelId::StableAudio3Medium => {
+                builder = builder.option("stable_audio.mem_saver", "true");
+            }
+            ModelId::AceStep15Turbo => {
+                builder = builder.option("ace_step.mem_saver", "true");
+            }
+            ModelId::AceMusicV1Flash => {
+                // Level 1 works in both offline and streaming; level 2 enables offline stage release.
+                let level = if mode == "offline" { "2" } else { "1" };
+                builder = builder.option("ace_music.mem_saver_level", level);
+            }
+            ModelId::MagentaRt2Small | ModelId::MagentaRt2Base => {}
+        }
+    }
+    builder.build()
 }
 
 fn run_offline(
@@ -102,11 +137,7 @@ fn run_offline(
     threads: i32,
     req: &Request,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = model
-        .session("gen", "offline")
-        .backend(args.backend.as_str())
-        .threads(threads)
-        .build()?;
+    let mut session = build_session(model, args, "offline", threads)?;
 
     let t0 = Instant::now();
     let result = session.run(req)?;
@@ -135,11 +166,7 @@ fn run_streaming(
     threads: i32,
     req: &Request,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = model
-        .session("gen", "streaming")
-        .backend(args.backend.as_str())
-        .threads(threads)
-        .build()?;
+    let mut session = build_session(model, args, "streaming", threads)?;
 
     let policy = session.stream_policy()?;
     if policy.input != StreamInputKind::None {
