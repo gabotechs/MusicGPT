@@ -11,6 +11,55 @@ pub struct AudioBuffer {
     pub channels: u16,
 }
 
+impl AudioBuffer {
+    /// Total number of per-channel PCM frames in this buffer.
+    pub fn frames(&self) -> usize {
+        if self.channels == 0 {
+            0
+        } else {
+            self.samples.len() / self.channels as usize
+        }
+    }
+
+    /// Slices the buffer to `[start_sec, end_sec)` in seconds, clamping `end_sec` to the audio length.
+    pub fn slice(&self, start_sec: Option<f32>, end_sec: Option<f32>) -> Result<Self, WavError> {
+        let ch = self.channels as usize;
+        if ch == 0 || self.sample_rate == 0 {
+            return Err(WavError::InvalidSlice("audio buffer has no samples".into()));
+        }
+        let total_frames = self.frames();
+        let start_frame = match start_sec {
+            Some(s) if !s.is_finite() || s < 0.0 => {
+                return Err(WavError::InvalidSlice(format!(
+                    "start time {s} must be non-negative"
+                )));
+            }
+            Some(s) => (s as f64 * self.sample_rate as f64).round() as usize,
+            None => 0,
+        };
+        let end_frame = match end_sec {
+            Some(e) if !e.is_finite() || e <= 0.0 => {
+                return Err(WavError::InvalidSlice(format!(
+                    "end time {e} must be greater than 0"
+                )));
+            }
+            Some(e) => ((e as f64 * self.sample_rate as f64).round() as usize).min(total_frames),
+            None => total_frames,
+        };
+        if start_frame >= end_frame {
+            let duration = total_frames as f64 / self.sample_rate as f64;
+            return Err(WavError::InvalidSlice(format!(
+                "empty slice (audio duration is {duration:.2}s)"
+            )));
+        }
+        Ok(Self {
+            samples: self.samples[start_frame * ch..end_frame * ch].to_vec(),
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+        })
+    }
+}
+
 /// Errors produced when decoding or encoding WAV audio.
 #[derive(Debug, thiserror::Error)]
 pub enum WavError {
@@ -20,6 +69,8 @@ pub enum WavError {
     UnsupportedBits(u16),
     #[error("stream audio format changed mid-stream")]
     FormatChanged,
+    #[error("invalid audio slice: {0}")]
+    InvalidSlice(String),
     #[error("i/o error: {0}")]
     Io(#[from] io::Error),
 }
@@ -264,5 +315,25 @@ mod tests {
             u32::MAX
         );
         assert_eq!(buf.len(), 44 + 4);
+    }
+
+    #[test]
+    fn audio_buffer_slice_extracts_frame_window_and_rejects_empty_ranges() {
+        // 4 stereo frames at 2 Hz = 2.0 seconds
+        let buf = AudioBuffer {
+            samples: vec![0.0, 0.1, 1.0, 1.1, 2.0, 2.1, 3.0, 3.1],
+            sample_rate: 2,
+            channels: 2,
+        };
+
+        let mid = buf.slice(Some(0.5), Some(1.5)).unwrap();
+        assert_eq!(mid.samples, vec![1.0, 1.1, 2.0, 2.1]);
+
+        // End past duration clamps cleanly to the end of the buffer.
+        let tail = buf.slice(Some(1.5), Some(10.0)).unwrap();
+        assert_eq!(tail.samples, vec![3.0, 3.1]);
+
+        assert!(buf.slice(Some(1.5), Some(1.0)).is_err());
+        assert!(buf.slice(Some(2.0), None).is_err());
     }
 }
