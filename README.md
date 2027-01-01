@@ -39,6 +39,14 @@ On first run, MusicGPT automatically downloads the prebuilt `audio.cpp` runtime 
 
 On other platforms (such as musl Linux or custom builds), build `audio.cpp` from source and point `AUDIOCPP_LIB` at the shared library path.
 
+### Agent skill
+
+Teach AI coding agents how to install and use `musicgpt`:
+
+```sh
+npx skills add gabotechs/MusicGPT
+```
+
 ## Usage
 
 ### Generate music

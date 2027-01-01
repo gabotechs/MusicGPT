@@ -5,6 +5,8 @@ description: >-
   integration tests in MusicGPT (`musicgpt`, `audiocpp`, `audiocpp-sys`). Use
   whenever adding tests, modifying behavior, or checking test coverage in this
   repository.
+metadata:
+  internal: true
 ---
 
 # Writing Tests in MusicGPT
