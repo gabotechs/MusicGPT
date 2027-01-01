@@ -2,7 +2,7 @@
 name: tests
 description: >-
   Guidelines and workflow for writing, updating, or auditing unit and
-  integration tests in MusicGPT (`music-gpt`, `audiocpp`, `audiocpp-sys`). Use
+  integration tests in MusicGPT (`musicgpt`, `audiocpp`, `audiocpp-sys`). Use
   whenever adding tests, modifying behavior, or checking test coverage in this
   repository.
 ---
@@ -26,7 +26,7 @@ Place unit tests at the bottom of the module in `#[cfg(test)] mod tests { ... }`
   (`pub(crate)` / `pub(super)`), not private helpers or internal state.
 - Use real collaborators by default. Only introduce a fake/stub at the lowest
   external boundary (for example, a local loopback HTTP server for Hugging Face
-  downloads in `music-gpt/src/model_manager.rs`), never for your own modules.
+  downloads in `musicgpt/src/model_manager.rs`), never for your own modules.
 - Keep each test focused on one behavior. **Never write tautological tests that
   just verify Rust or framework mechanics work** (trivial `match` arms,
   `Option::or` fallbacks, getters/constructors, or derived boilerplate) — test
@@ -41,16 +41,16 @@ Cargo links one integration test binary. Split integration tests by domain
 with shared helpers in `common.rs`), and wrap each test file in
 `#[cfg(test)] mod tests { ... }`.
 
-### `music-gpt`: CLI-Only Black-Box Integration Tests
+### `musicgpt`: CLI-Only Black-Box Integration Tests
 
-`music-gpt/src/lib.rs` publicly exposes only `Args`,
+`musicgpt/src/lib.rs` publicly exposes only `Args`,
 `run(&Args) -> Result<RunReport, Box<dyn std::error::Error>>`, and the
 structured runtime report types (`RunReport`, `StageMetric`, `RunOutcome`,
 `LoadedModelMetric`).
 
-- Drive `music-gpt` **exclusively** like a user running commands in a terminal:
+- Drive `musicgpt` **exclusively** like a user running commands in a terminal:
   parse arguments with `Args::try_parse_from(...)` and execute
-  `music_gpt::run(&args)`.
+  `musicgpt::run(&args)`.
 - **Isolate every test with `--home <tempdir>`** so parallel tests never touch
   `~/.musicgpt` or mutate process-global environment variables (`MUSICGPT_HOME`,
   `MUSICGPT_DAEMON_STATE`).
@@ -71,7 +71,7 @@ structured runtime report types (`RunReport`, `StageMetric`, `RunOutcome`,
 ```rust
 let _guard = snapshot_settings(tmp.path()).bind_to_scope();
 let parsed = Args::try_parse_from(["musicgpt", "--home", home, "daemon", "status"])?;
-let report = music_gpt::run(&parsed)?;
+let report = musicgpt::run(&parsed)?;
 assert_snapshot!(report, @"...");
 ```
 

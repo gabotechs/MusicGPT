@@ -137,19 +137,25 @@ pub struct SessionBuilder<'a> {
 impl SessionBuilder<'_> {
     /// Selects the compute backend (e.g. `"best"`, `"cpu"`, `"metal"`, `"cuda"`, `"vulkan"`).
     pub fn backend(mut self, backend: impl Into<String>) -> Self {
-        self.backend.get_or_insert_with(BackendConfig::default).backend = Some(backend.into());
+        self.backend
+            .get_or_insert_with(BackendConfig::default)
+            .backend = Some(backend.into());
         self
     }
 
     /// Sets the target backend device index.
     pub fn device(mut self, device: i32) -> Self {
-        self.backend.get_or_insert_with(BackendConfig::default).device = device;
+        self.backend
+            .get_or_insert_with(BackendConfig::default)
+            .device = device;
         self
     }
 
     /// Sets the CPU thread count (must be positive).
     pub fn threads(mut self, threads: i32) -> Self {
-        self.backend.get_or_insert_with(BackendConfig::default).threads = threads;
+        self.backend
+            .get_or_insert_with(BackendConfig::default)
+            .threads = threads;
         self
     }
 

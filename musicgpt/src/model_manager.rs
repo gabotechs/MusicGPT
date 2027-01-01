@@ -194,7 +194,8 @@ const MAGENTA_RT2_BASE: ModelSpec = ModelSpec {
     display_name: "Magenta RealTime 2 Base (Q8_0)",
     description: "Larger 2.4B Magenta RealTime 2 with live streaming (48 kHz stereo)",
     capabilities: &["streaming", "audio-prompt"],
-    example: "musicgpt \"electro techno tokyo\" --model magenta-rt2-base --secs 20 | ffplay -autoexit -",
+    example:
+        "musicgpt \"electro techno tokyo\" --model magenta-rt2-base --secs 20 | ffplay -autoexit -",
     audiocpp_family: "magenta_realtime_2",
     hf_owner: "audio-cpp",
     hf_repo: "Magenta-RealTime-2-GGUF",
@@ -240,7 +241,8 @@ const AUDIO_FLAMINGO_NEXT: ModelSpec = ModelSpec {
     kind: ModelKind::Ask,
     slug: "audio-flamingo-next",
     display_name: "Audio Flamingo Next (Q4_K)",
-    description: "General audio, music, and speech Q&A and captioning (up to 30 min; non-commercial)",
+    description:
+        "General audio, music, and speech Q&A and captioning (up to 30 min; non-commercial)",
     capabilities: &["audio-qa", "transcription"],
     example: "musicgpt ask song.wav \"What instruments, genre, and mood are in this track?\"",
     audiocpp_family: "audio_flamingo",
@@ -304,9 +306,11 @@ const SAM_AUDIO_LARGE: ModelSpec = ModelSpec {
     kind: ModelKind::Extract,
     slug: "sam-audio-large",
     display_name: "SAM Audio Large (Q8_0)",
-    description: "Largest SAM Audio model for complex mixes and fine-grained sound extraction (48 kHz mono)",
+    description:
+        "Largest SAM Audio model for complex mixes and fine-grained sound extraction (48 kHz mono)",
     capabilities: &["text-extract", "time-anchors", "residual"],
-    example: "musicgpt extract song.wav \"snare drum\" --model sam-audio-large --low-mem -o snare.wav",
+    example:
+        "musicgpt extract song.wav \"snare drum\" --model sam-audio-large --low-mem -o snare.wav",
     audiocpp_family: "sam_audio",
     hf_owner: "audio-cpp",
     hf_repo: "SAM-Audio-GGUF",
@@ -525,7 +529,9 @@ mod tests {
         let server = MockHubServer::start(None);
         let manager = manager_for(&tmp, &server);
 
-        let err = manager.download(ModelId::AceStep15Turbo, |_| {}).unwrap_err();
+        let err = manager
+            .download(ModelId::AceStep15Turbo, |_| {})
+            .unwrap_err();
 
         assert!(matches!(err, ModelError::Hub(_)));
         assert!(!manager.is_installed(ModelId::AceStep15Turbo));

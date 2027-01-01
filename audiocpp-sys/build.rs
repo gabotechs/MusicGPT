@@ -44,7 +44,12 @@ fn archive_name() -> &'static str {
     let use_cuda = env::var("CARGO_FEATURE_CUDA").is_ok();
     let use_vulkan = env::var("CARGO_FEATURE_VULKAN").is_ok();
 
-    match (target_os.as_str(), target_arch.as_str(), use_cuda, use_vulkan) {
+    match (
+        target_os.as_str(),
+        target_arch.as_str(),
+        use_cuda,
+        use_vulkan,
+    ) {
         ("macos", "aarch64", _, _) => "audio-v0.9.9-lib-macos-arm64-metal.tar.gz",
         ("macos", "x86_64", _, _) => "audio-v0.9.9-lib-macos-x64-cpu.tar.gz",
         ("linux", "x86_64", true, _) => "audio-v0.9.9-lib-ubuntu-x64-cuda12.8.tar.gz",
@@ -106,8 +111,8 @@ fn download_audiocpp(out_dir: &Path) -> PathBuf {
 }
 
 fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) {
-    let file = fs::File::open(archive_path)
-        .expect(&format!("Failed to open {}", archive_path.display()));
+    let file =
+        fs::File::open(archive_path).expect(&format!("Failed to open {}", archive_path.display()));
     let decoder = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
     archive
@@ -116,8 +121,8 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) {
 }
 
 fn extract_zip(archive_path: &Path, dest_dir: &Path) {
-    let file = fs::File::open(archive_path)
-        .expect(&format!("Failed to open {}", archive_path.display()));
+    let file =
+        fs::File::open(archive_path).expect(&format!("Failed to open {}", archive_path.display()));
     let mut archive = zip::ZipArchive::new(file)
         .expect(&format!("Failed to read zip {}", archive_path.display()));
 

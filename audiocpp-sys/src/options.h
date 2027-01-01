@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_OPTIONS_H
+#define AUDIOCPP_SYS_OPTIONS_H
 
 #include <audiocpp.h>
 #include <memory>
@@ -19,3 +20,5 @@ std::unique_ptr<Options> audiocpp_options_create_raw();
 AudiocppStatus audiocpp_options_set_raw(Options& options, rust::Str key, rust::Str value);
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_OPTIONS_H

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_MODEL_H
+#define AUDIOCPP_SYS_MODEL_H
 
 #include <audiocpp.h>
 #include <cstddef>
@@ -53,3 +54,5 @@ AudiocppStatus audiocpp_model_option_raw(
     int32_t& out_required);
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_MODEL_H

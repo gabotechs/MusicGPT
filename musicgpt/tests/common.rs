@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use music_gpt::{run, Args, RunOutcome, RunReport};
+use musicgpt::{run, Args, RunOutcome, RunReport};
 
 pub fn run_cli(home: &Path, args: &[&str]) -> Result<RunReport, Box<dyn std::error::Error>> {
     let home_str = home.to_str().unwrap();

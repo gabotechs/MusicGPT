@@ -1844,7 +1844,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
-name = "music-gpt"
+name = "musicgpt"
 version = "2.0.0-alpha.0"
 dependencies = [
  "audiocpp",

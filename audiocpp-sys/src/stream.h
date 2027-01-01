@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_STREAM_H
+#define AUDIOCPP_SYS_STREAM_H
 
 #include <audiocpp.h>
 #include <cstddef>
@@ -70,3 +71,5 @@ AudiocppStatus audiocpp_event_voice_activity_raw(
     float& out_probability);
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_STREAM_H

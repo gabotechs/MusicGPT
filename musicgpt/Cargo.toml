@@ -1,8 +1,9 @@
 [package]
-name = "music-gpt"
+name = "musicgpt"
 version = "2.0.0-alpha.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/gabotechs/MusicGPT"
 description = "Minimal local music generation CLI powered by audio.cpp"
 autotests = false
 
@@ -15,7 +16,7 @@ name = "integration"
 path = "tests/main.rs"
 
 [dependencies]
-audiocpp = { path = "../audiocpp" }
+audiocpp = { version = "0.1.0", path = "../audiocpp" }
 axum = "0.8"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }

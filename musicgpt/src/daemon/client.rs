@@ -104,7 +104,10 @@ impl DaemonClient {
     }
 
     /// Sends an audio Q&A request (`POST /ask`) and returns the text response and worker stages.
-    pub(crate) fn ask(&self, params: &AskParams) -> Result<(String, Vec<StageMetric>), DaemonError> {
+    pub(crate) fn ask(
+        &self,
+        params: &AskParams,
+    ) -> Result<(String, Vec<StageMetric>), DaemonError> {
         let resp = check_http_status(self.http.post(self.url("/ask")).json(params).send()?)?;
         let mut lines = BufReader::new(resp).lines();
         let mut stages = Vec::new();

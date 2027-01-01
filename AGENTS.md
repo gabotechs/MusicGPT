@@ -14,7 +14,7 @@ This repository is organized as a Cargo workspace:
   never touch raw `unsafe` FFI bindings. Still unopinionated — it translates
   `audiocpp-sys` into idiomatic Rust (`Result`, `Option`, `bool`, lifetimes,
   safe closures) without inventing new functionality, workflows, or policy.
-- `music-gpt`: the opinionated end-user CLI (model catalog, Hugging Face
+- `musicgpt`: the opinionated end-user CLI (model catalog, Hugging Face
   downloads, audio I/O, UX) built on top of `audiocpp`.
 
 ## Contributing code
@@ -109,14 +109,14 @@ Rules for `audiocpp`:
   callbacks to safe Rust closures.
 - **No invented functionality or policy:** do not bake in model names, default
   prompts, option presets, file downloads, or audio encoding/playback. Those
-  belong in `music-gpt`.
+  belong in `musicgpt`.
 - **Full pass-through:** expose the full `audiocpp-sys` surface cleanly (models,
   sessions, requests, results, streaming, batching, logging) so any `audio.cpp`
   caller can use `audiocpp` directly.
 
-### `music-gpt`: The End-User CLI & Daemon
+### `musicgpt`: The End-User CLI & Daemon
 
-- **Minimal public contract:** `music-gpt/src/lib.rs` must publicly expose only
+- **Minimal public contract:** `musicgpt/src/lib.rs` must publicly expose only
   the CLI contract — `Args`, `run(&Args) -> Result<RunReport, ...>`, and the
   structured runtime report types (`RunReport`, `StageMetric`, `RunOutcome`,
   `LoadedModelMetric`). Every internal module (`cli`, `config`, `daemon`,
@@ -140,8 +140,8 @@ Follow the repo testing skill at `.agents/skills/tests/SKILL.md`:
   their caller-facing interface — never make internals `pub` for tests.
 - Wire integration tests through a single `tests/main.rs` (`autotests = false`),
   each wrapped in `#[cfg(test)] mod tests { ... }`.
-- Drive `music-gpt` integration tests exclusively through the CLI contract
-  (`Args::try_parse_from` + `music_gpt::run(&args)` with `--home <tempdir>`),
+- Drive `musicgpt` integration tests exclusively through the CLI contract
+  (`Args::try_parse_from` + `musicgpt::run(&args)` with `--home <tempdir>`),
   asserting on `RunReport` (`stages`, `outcome`) and observable side effects.
 - Running `cargo test -p audiocpp-sys` must work without manually setting
   `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH` (fix `audiocpp-sys/build.rs` if

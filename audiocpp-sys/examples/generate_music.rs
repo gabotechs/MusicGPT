@@ -164,7 +164,10 @@ fn check(status: AudiocppStatus, step: &str) -> Result<(), String> {
     if status == AudiocppStatus::Ok {
         Ok(())
     } else {
-        Err(format!("{step} failed ({status:?}): {}", ffi::audiocpp_last_error()))
+        Err(format!(
+            "{step} failed ({status:?}): {}",
+            ffi::audiocpp_last_error()
+        ))
     }
 }
 
@@ -206,7 +209,11 @@ fn download_if_missing(dest: &Path, url: &str) -> Result<(), Box<dyn std::error:
     }
     drop(out);
     fs::rename(&tmp, dest)?;
-    eprintln!("Downloaded {} ({:.0} MB)", dest.display(), downloaded as f64 / 1e6);
+    eprintln!(
+        "Downloaded {} ({:.0} MB)",
+        dest.display(),
+        downloaded as f64 / 1e6
+    );
     Ok(())
 }
 

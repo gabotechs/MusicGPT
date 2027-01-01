@@ -274,22 +274,19 @@ impl AudioResult {
 
     /// Reads all metadata `(key, value)` pairs for output artifact `index`.
     pub fn artifact_meta(&self, index: usize) -> Result<Vec<(String, String)>> {
-        (0..ffi::audiocpp_result_artifact_meta_count(
-            self.as_ffi(),
-            index,
-        ))
-        .map(|meta_idx| {
-            let (mut key, mut value) = Default::default();
-            check(ffi::audiocpp_result_artifact_meta(
-                self.as_ffi(),
-                index,
-                meta_idx,
-                &mut key,
-                &mut value,
-            ))?;
-            Ok((key, value))
-        })
-        .collect()
+        (0..ffi::audiocpp_result_artifact_meta_count(self.as_ffi(), index))
+            .map(|meta_idx| {
+                let (mut key, mut value) = Default::default();
+                check(ffi::audiocpp_result_artifact_meta(
+                    self.as_ffi(),
+                    index,
+                    meta_idx,
+                    &mut key,
+                    &mut value,
+                ))?;
+                Ok((key, value))
+            })
+            .collect()
     }
 }
 

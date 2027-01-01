@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_RESULT_H
+#define AUDIOCPP_SYS_RESULT_H
 
 #include <audiocpp.h>
 #include <cstddef>
@@ -109,3 +110,5 @@ AudiocppStatus audiocpp_result_artifact_meta_raw(
     rust::String& out_value);
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_RESULT_H

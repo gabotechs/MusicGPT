@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_REQUEST_H
+#define AUDIOCPP_SYS_REQUEST_H
 
 #include <audiocpp.h>
 #include <cstddef>
@@ -81,3 +82,5 @@ AudiocppStatus audiocpp_request_set_option_array_raw(
     rust::Slice<const rust::String> values);
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_REQUEST_H
