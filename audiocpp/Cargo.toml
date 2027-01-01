@@ -3,6 +3,7 @@ name = "audiocpp"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/gabotechs/MusicGPT"
 description = "Safe, idiomatic Rust wrapper over audiocpp-sys"
 links = "audiocpp_runtime"
 autotests = false
@@ -17,7 +18,7 @@ cuda = ["audiocpp-sys/cuda"]
 vulkan = ["audiocpp-sys/vulkan"]
 
 [dependencies]
-audiocpp-sys = { path = "../audiocpp-sys" }
+audiocpp-sys = { version = "0.1.0", path = "../audiocpp-sys" }
 cxx = "1.0"
 thiserror = "2"
 

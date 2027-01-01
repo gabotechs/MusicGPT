@@ -99,7 +99,11 @@ mod tests {
     fn offline_vad_is_deterministic_and_survives_parent_drops() {
         let _guard = lock_runtime();
         let (reg, model) = load_silero();
-        let mut session = model.session("vad", "offline").backend("cpu").build().unwrap();
+        let mut session = model
+            .session("vad", "offline")
+            .backend("cpu")
+            .build()
+            .unwrap();
 
         let clip = &fixtures().clip;
         let mut req = Request::new();

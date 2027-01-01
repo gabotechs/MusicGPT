@@ -350,12 +350,7 @@ fn run_daemon_command(
             };
             if *foreground {
                 let final_status = run_daemon(cfg)?;
-                push_stage(
-                    stages,
-                    "daemon.serve",
-                    t0,
-                    Some(final_status.addr.clone()),
-                );
+                push_stage(stages, "daemon.serve", t0, Some(final_status.addr.clone()));
                 Ok(RunOutcome::DaemonStarted(DaemonStartedOutcome {
                     foreground: true,
                     pid: final_status.pid,
@@ -393,12 +388,7 @@ fn run_daemon_command(
         Some(DaemonAction::Unload { model }) => {
             let t0 = Instant::now();
             let count = DaemonClient::connect(state_path)?.unload(*model)?;
-            push_stage(
-                stages,
-                "daemon.unload",
-                t0,
-                model.map(|m| m.to_string()),
-            );
+            push_stage(stages, "daemon.unload", t0, model.map(|m| m.to_string()));
             if count == 0 {
                 println!("No matching models were loaded.");
             } else {

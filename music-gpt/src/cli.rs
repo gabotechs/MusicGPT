@@ -5,9 +5,7 @@ use std::str::FromStr;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
-use crate::daemon::{
-    DEFAULT_KEEP_ALIVE_SECS, DEFAULT_LISTEN_ADDR, DEFAULT_MAX_LOADED_MODELS,
-};
+use crate::daemon::{DEFAULT_KEEP_ALIVE_SECS, DEFAULT_LISTEN_ADDR, DEFAULT_MAX_LOADED_MODELS};
 use crate::model_manager::ModelId;
 
 const DEFAULT_OUTPUT: &str = "musicgpt-generated.wav";
@@ -147,9 +145,9 @@ impl FromStr for TimeAnchor {
         } else {
             (true, s)
         };
-        let (start_s, end_s) = rest
-            .split_once("..")
-            .ok_or_else(|| format!("invalid anchor '{s}'; expected [+|-]START..END (e.g. +0.5..2.0)"))?;
+        let (start_s, end_s) = rest.split_once("..").ok_or_else(|| {
+            format!("invalid anchor '{s}'; expected [+|-]START..END (e.g. +0.5..2.0)")
+        })?;
         let start: f32 = start_s
             .parse()
             .map_err(|_| format!("invalid anchor start '{start_s}'"))?;
@@ -157,9 +155,7 @@ impl FromStr for TimeAnchor {
             .parse()
             .map_err(|_| format!("invalid anchor end '{end_s}'"))?;
         if !start.is_finite() || !end.is_finite() || start < 0.0 || start >= end {
-            return Err(format!(
-                "invalid anchor '{s}'; requires 0 <= start < end"
-            ));
+            return Err(format!("invalid anchor '{s}'; requires 0 <= start < end"));
         }
         Ok(Self {
             positive,
@@ -561,7 +557,10 @@ mod tests {
         let Some(Command::Ask(ask)) = default_q.command else {
             panic!("expected Ask subcommand");
         };
-        assert_eq!(ask.audio_input(), AudioInput::File(PathBuf::from("song.wav")));
+        assert_eq!(
+            ask.audio_input(),
+            AudioInput::File(PathBuf::from("song.wav"))
+        );
         assert_eq!(ask.question, DEFAULT_ASK_QUESTION);
         assert_eq!(ask.model, None);
         assert_eq!(ask.max_tokens, None);
@@ -600,7 +599,10 @@ mod tests {
         let Some(Command::Extract(ex)) = minimal.command else {
             panic!("expected Extract subcommand");
         };
-        assert_eq!(ex.audio_input(), AudioInput::File(PathBuf::from("song.wav")));
+        assert_eq!(
+            ex.audio_input(),
+            AudioInput::File(PathBuf::from("song.wav"))
+        );
         assert_eq!(ex.prompt, "drums");
         assert_eq!(ex.model, None);
         assert_eq!(
@@ -680,7 +682,10 @@ mod tests {
     #[test]
     fn parses_daemon_subcommands() {
         let default_status = Args::try_parse_from(["musicgpt", "daemon"]).unwrap();
-        assert_eq!(default_status.command, Some(Command::Daemon { action: None }));
+        assert_eq!(
+            default_status.command,
+            Some(Command::Daemon { action: None })
+        );
 
         let start = Args::try_parse_from([
             "musicgpt",
@@ -738,9 +743,25 @@ mod tests {
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "nan"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--strength", "-0.1"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--strength", "1.1"]).is_err());
-        assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--steps", "0"]).is_err());
-        assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--anchor", "+2.0..1.0"]).is_err());
-        assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--anchor", "bad"]).is_err());
-        assert!(Args::try_parse_from(["musicgpt", "daemon", "start", "--max-models", "0"]).is_err());
+        assert!(
+            Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--steps", "0"])
+                .is_err()
+        );
+        assert!(Args::try_parse_from([
+            "musicgpt",
+            "extract",
+            "a.wav",
+            "drums",
+            "--anchor",
+            "+2.0..1.0"
+        ])
+        .is_err());
+        assert!(
+            Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--anchor", "bad"])
+                .is_err()
+        );
+        assert!(
+            Args::try_parse_from(["musicgpt", "daemon", "start", "--max-models", "0"]).is_err()
+        );
     }
 }

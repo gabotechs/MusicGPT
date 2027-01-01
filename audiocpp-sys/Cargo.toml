@@ -3,6 +3,7 @@ name = "audiocpp-sys"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/gabotechs/MusicGPT"
 description = "Low-level 1:1 FFI bindings to audio.cpp using cxx"
 links = "audiocpp"
 autotests = false

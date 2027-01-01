@@ -32,7 +32,11 @@ impl AudioBuffer {
     }
 
     /// Slices the buffer to `[start_sec, end_sec)` in seconds, clamping `end_sec` to the audio length.
-    pub(crate) fn slice(&self, start_sec: Option<f32>, end_sec: Option<f32>) -> Result<Self, WavError> {
+    pub(crate) fn slice(
+        &self,
+        start_sec: Option<f32>,
+        end_sec: Option<f32>,
+    ) -> Result<Self, WavError> {
         let ch = self.channels as usize;
         if ch == 0 || self.sample_rate == 0 {
             return Err(WavError::InvalidSlice("audio buffer has no samples".into()));

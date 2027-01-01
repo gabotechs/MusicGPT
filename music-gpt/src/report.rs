@@ -200,7 +200,11 @@ impl fmt::Display for DaemonStatusOutcome {
         if let Some(max) = self.max_loaded_models {
             writeln!(f, "  slots: {}/{max}", self.loaded_models.len())?;
         }
-        writeln!(f, "  keep_alive: {}", format_keep_alive(self.keep_alive_secs))?;
+        writeln!(
+            f,
+            "  keep_alive: {}",
+            format_keep_alive(self.keep_alive_secs)
+        )?;
         if let Some(busy) = &self.busy_model {
             writeln!(f, "  busy: {busy}")?;
         }
@@ -244,7 +248,11 @@ impl fmt::Display for DaemonStartedOutcome {
         writeln!(f, "  pid: {}", self.pid)?;
         writeln!(f, "  addr: {}", self.addr)?;
         writeln!(f, "  max_models: {}", self.max_loaded_models)?;
-        write!(f, "  keep_alive: {}", format_keep_alive(self.keep_alive_secs))
+        write!(
+            f,
+            "  keep_alive: {}",
+            format_keep_alive(self.keep_alive_secs)
+        )
     }
 }
 

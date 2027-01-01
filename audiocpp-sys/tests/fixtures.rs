@@ -146,7 +146,8 @@ pub fn fixtures() -> &'static Fixtures {
         let silero_dir = root.join("silero_vad");
         fs::create_dir_all(&silero_dir).unwrap();
 
-        let base = format!("https://raw.githubusercontent.com/0xShug0/audio.cpp/{UPSTREAM_TAG}/assets");
+        let base =
+            format!("https://raw.githubusercontent.com/0xShug0/audio.cpp/{UPSTREAM_TAG}/assets");
         download_if_missing(
             &silero_dir.join("silero_vad_16k.safetensors"),
             &format!("{base}/framework/models/silero_vad/silero_vad_16k.safetensors"),
@@ -166,7 +167,10 @@ fn download_if_missing(dest: &Path, url: &str) {
         return;
     }
     let tmp = dest.with_extension("part");
-    let mut resp = reqwest::blocking::get(url).unwrap().error_for_status().unwrap();
+    let mut resp = reqwest::blocking::get(url)
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     io::copy(&mut resp, &mut fs::File::create(&tmp).unwrap()).unwrap();
     fs::rename(&tmp, dest).unwrap();
 }
