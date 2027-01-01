@@ -1,3 +1,7 @@
+use clap::Parser;
+use music_gpt::cli::Args;
+
 fn main() {
-    println!("musicgpt v2");
+    let args = Args::parse();
+    eprintln!("{args:#?}");
 }
