@@ -17,8 +17,8 @@ path = "tests/main.rs"
 
 [features]
 default = []
-cuda = ["audiocpp/cuda"]
-vulkan = ["audiocpp/vulkan"]
+cuda = []
+vulkan = []
 
 [dependencies]
 audiocpp = { version = "0.1.0", path = "../audiocpp" }
@@ -39,3 +39,10 @@ tokio = { version = "1", features = ["rt", "net", "sync"] }
 [dev-dependencies]
 insta = { version = "1", features = ["filters"] }
 tempfile = "3"
+
+[target.'cfg(not(windows))'.dependencies]
+flate2 = "1.0"
+tar = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "2.2", default-features = false, features = ["deflate"] }

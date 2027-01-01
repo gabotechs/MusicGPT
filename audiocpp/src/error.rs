@@ -1,14 +1,56 @@
-use audiocpp_sys::ffi::{self, AudiocppStatus, NullableString};
+use std::ffi::{c_char, CStr, CString};
+
+use audiocpp_sys::{self, audiocpp_status};
 
 /// Status code returned by `audio.cpp`.
-pub type Status = AudiocppStatus;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Status {
+    Ok,
+    ErrInvalidArgument,
+    ErrUnsupportedFamily,
+    ErrLoadFailed,
+    ErrRuntime,
+    ErrOutOfMemory,
+    ErrOutOfRange,
+    ErrNotAvailable,
+}
+
+impl From<audiocpp_status> for Status {
+    fn from(raw: audiocpp_status) -> Self {
+        match raw {
+            audiocpp_status::AUDIOCPP_OK => Self::Ok,
+            audiocpp_status::AUDIOCPP_ERR_INVALID_ARGUMENT => Self::ErrInvalidArgument,
+            audiocpp_status::AUDIOCPP_ERR_UNSUPPORTED_FAMILY => Self::ErrUnsupportedFamily,
+            audiocpp_status::AUDIOCPP_ERR_LOAD_FAILED => Self::ErrLoadFailed,
+            audiocpp_status::AUDIOCPP_ERR_RUNTIME => Self::ErrRuntime,
+            audiocpp_status::AUDIOCPP_ERR_OUT_OF_MEMORY => Self::ErrOutOfMemory,
+            audiocpp_status::AUDIOCPP_ERR_OUT_OF_RANGE => Self::ErrOutOfRange,
+            audiocpp_status::AUDIOCPP_ERR_NOT_AVAILABLE => Self::ErrNotAvailable,
+        }
+    }
+}
+
+impl From<Status> for audiocpp_status {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Ok => Self::AUDIOCPP_OK,
+            Status::ErrInvalidArgument => Self::AUDIOCPP_ERR_INVALID_ARGUMENT,
+            Status::ErrUnsupportedFamily => Self::AUDIOCPP_ERR_UNSUPPORTED_FAMILY,
+            Status::ErrLoadFailed => Self::AUDIOCPP_ERR_LOAD_FAILED,
+            Status::ErrRuntime => Self::AUDIOCPP_ERR_RUNTIME,
+            Status::ErrOutOfMemory => Self::AUDIOCPP_ERR_OUT_OF_MEMORY,
+            Status::ErrOutOfRange => Self::AUDIOCPP_ERR_OUT_OF_RANGE,
+            Status::ErrNotAvailable => Self::AUDIOCPP_ERR_NOT_AVAILABLE,
+        }
+    }
+}
 
 /// Result alias using [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Error returned by an `audio.cpp` operation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{}: {message}", ffi::audiocpp_status_string(*.status))]
+#[error("{}: {message}", status_display(*.status))]
 pub struct Error {
     pub status: Status,
     pub message: String,
@@ -16,10 +58,10 @@ pub struct Error {
 
 impl Error {
     pub(crate) fn from_status(status: Status) -> Self {
-        Self {
-            status,
-            message: ffi::audiocpp_last_error(),
-        }
+        let message = audiocpp_sys::try_lib()
+            .map(|api| cstr_to_string(unsafe { api.audiocpp_last_error() }))
+            .unwrap_or_default();
+        Self { status, message }
     }
 
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
@@ -28,9 +70,27 @@ impl Error {
             message: message.into(),
         }
     }
+
+    pub(crate) fn load_failed(message: impl Into<String>) -> Self {
+        Self {
+            status: Status::ErrLoadFailed,
+            message: message.into(),
+        }
+    }
 }
 
-pub(crate) fn check(status: Status) -> Result<()> {
+fn status_display(status: Status) -> String {
+    if let Some(api) = audiocpp_sys::try_lib() {
+        let s = cstr_to_string(unsafe { api.audiocpp_status_string(status.into()) });
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    format!("{status:?}")
+}
+
+pub(crate) fn check(raw: audiocpp_status) -> Result<()> {
+    let status = Status::from(raw);
     if status == Status::Ok {
         Ok(())
     } else {
@@ -38,17 +98,30 @@ pub(crate) fn check(status: Status) -> Result<()> {
     }
 }
 
-pub(crate) fn opt_str(s: Option<&str>) -> NullableString {
-    match s {
-        Some(v) => NullableString {
-            present: true,
-            value: v.to_string(),
-        },
-        None => NullableString {
-            present: false,
-            value: String::new(),
-        },
+pub(crate) fn to_cstring(s: &str) -> Result<CString> {
+    CString::new(s).map_err(|_| Error::invalid_argument("string contains interior NUL byte"))
+}
+
+pub(crate) fn opt_cstring(s: Option<&str>) -> Result<Option<CString>> {
+    s.map(to_cstring).transpose()
+}
+
+pub(crate) fn cstr_to_string(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
     }
+}
+
+pub(crate) fn cstr_to_opt_string(ptr: *const c_char) -> Option<String> {
+    (!ptr.is_null()).then(|| {
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    })
 }
 
 pub(crate) fn validate_pcm_frames(samples: &[f32], channels: i32) -> Result<usize> {
@@ -82,5 +155,11 @@ mod tests {
             validate_pcm_frames(&[0.0, 0.5], 0).unwrap_err().status,
             Status::ErrInvalidArgument
         );
+    }
+
+    #[test]
+    fn error_display_does_not_require_loaded_library() {
+        let err = Error::load_failed("missing library");
+        assert!(err.to_string().contains("missing library"));
     }
 }

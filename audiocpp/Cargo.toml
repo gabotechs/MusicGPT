@@ -5,22 +5,18 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/gabotechs/MusicGPT"
 description = "Safe, idiomatic Rust wrapper over audiocpp-sys"
-links = "audiocpp_runtime"
 autotests = false
 
 [[test]]
 name = "integration"
 path = "tests/main.rs"
 
-[features]
-default = []
-cuda = ["audiocpp-sys/cuda"]
-vulkan = ["audiocpp-sys/vulkan"]
-
 [dependencies]
 audiocpp-sys = { version = "0.1.0", path = "../audiocpp-sys" }
-cxx = "1.0"
 thiserror = "2"
 
 [dev-dependencies]
+flate2 = "1.0"
 reqwest = { version = "0.12", features = ["blocking"] }
+tar = "0.4"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }

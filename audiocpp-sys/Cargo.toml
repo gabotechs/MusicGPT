@@ -4,28 +4,27 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/gabotechs/MusicGPT"
-description = "Low-level 1:1 FFI bindings to audio.cpp using cxx"
-links = "audiocpp"
+description = "Low-level 1:1 dynamic FFI bindings to audio.cpp using libloading"
 autotests = false
 
 [[test]]
 name = "integration"
 path = "tests/main.rs"
 
+[[example]]
+name = "generate_bindings"
+required-features = ["bindgen"]
+
 [features]
 default = []
-cuda = []
-vulkan = []
+bindgen = ["dep:bindgen"]
 
 [dependencies]
-cxx = "1.0"
+bindgen = { version = "0.71", optional = true }
+libloading = "0.8"
 
 [dev-dependencies]
-reqwest = { version = "0.12", features = ["blocking"] }
-
-[build-dependencies]
-cxx-build = "1.0"
 flate2 = "1.0"
 reqwest = { version = "0.12", features = ["blocking"] }
 tar = "0.4"
-zip = "2.2"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }

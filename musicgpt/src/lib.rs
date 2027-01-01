@@ -4,6 +4,7 @@ mod daemon;
 mod model_manager;
 mod report;
 mod runner;
+mod runtime;
 mod wav;
 
 pub use cli::Args;
