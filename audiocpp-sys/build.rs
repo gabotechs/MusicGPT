@@ -27,11 +27,6 @@ fn main() {
         build.define("AUDIOCPP_USE_DLL", None);
     }
 
-    if which::which("sccache").is_ok() {
-        env::set_var("CXX", "sccache c++");
-        env::set_var("CC", "sccache cc");
-    }
-
     build.compile("audiocpp-bridge");
 
     setup_library_paths(&lib_dir, &out_dir);
