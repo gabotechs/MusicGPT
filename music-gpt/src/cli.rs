@@ -73,6 +73,10 @@ pub struct Args {
     #[arg(long, default_value_t = 0.5, value_parser = parse_strength)]
     pub strength: f32,
 
+    /// Optional vocal lyrics (for vocal models such as `ace-step-1.5-turbo` and `ace-music-v1-flash`).
+    #[arg(long)]
+    pub lyrics: Option<String>,
+
     /// Optional random seed for reproducible generation.
     #[arg(long)]
     pub seed: Option<u32>,
@@ -80,6 +84,10 @@ pub struct Args {
     /// Inference compute backend.
     #[arg(long, value_enum, default_value_t = Backend::Best)]
     pub backend: Backend,
+
+    /// Release intermediate buffers between stages to reduce peak RAM/VRAM on larger models.
+    #[arg(long)]
+    pub low_mem: bool,
 
     /// Print `audio.cpp` runtime logs to stderr.
     #[arg(short, long)]
@@ -142,8 +150,10 @@ mod tests {
         assert_eq!(args.model, ModelId::StableAudio3Small);
         assert_eq!(args.secs, 10.0);
         assert_eq!(args.strength, 0.5);
+        assert_eq!(args.lyrics, None);
         assert_eq!(args.seed, None);
         assert_eq!(args.backend, Backend::Best);
+        assert!(!args.low_mem);
         assert!(!args.verbose);
         assert_eq!(args.audio_input(), None);
     }
@@ -165,10 +175,13 @@ mod tests {
                 "in.wav",
                 "--strength",
                 "0.75",
+                "--lyrics",
+                "hello world",
                 "--seed",
                 "42",
                 "--backend",
                 "metal",
+                "--low-mem",
                 "--verbose",
             ])
             .unwrap();
@@ -180,8 +193,10 @@ mod tests {
                 Some(AudioInput::File(PathBuf::from("in.wav")))
             );
             assert_eq!(args.strength, 0.75);
+            assert_eq!(args.lyrics.as_deref(), Some("hello world"));
             assert_eq!(args.seed, Some(42));
             assert_eq!(args.backend, Backend::Metal);
+            assert!(args.low_mem);
             assert!(args.verbose);
         }
     }
