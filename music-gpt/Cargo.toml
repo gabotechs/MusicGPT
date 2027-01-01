@@ -15,9 +15,11 @@ name = "integration"
 path = "tests/main.rs"
 
 [dependencies]
+audiocpp = { path = "../audiocpp" }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 hf-hub = { version = "1.0", features = ["blocking"] }
+hound = "3.5"
 thiserror = "2"
 
 [dev-dependencies]
