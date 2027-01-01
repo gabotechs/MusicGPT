@@ -1,10 +1,14 @@
 [package]
 name = "audiocpp"
 version = "0.1.0"
-edition = "2021"
-license = "MIT"
-repository = "https://github.com/gabotechs/MusicGPT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
 description = "Safe, idiomatic Rust wrapper over audiocpp-sys"
+keywords = ["audio", "ggml", "music", "ai", "inference"]
+categories = ["api-bindings", "multimedia::audio"]
 autotests = false
 
 [[test]]

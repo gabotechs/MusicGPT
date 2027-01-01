@@ -90,7 +90,7 @@ mod download {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::LoadError;
+    use super::{LoadError, LIB_OVERRIDE_ENV};
 
     const UPSTREAM_VERSION: &str = "v0.9.9";
     static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -199,6 +199,12 @@ mod download {
         let use_cuda = cfg!(feature = "cuda");
         let use_vulkan = cfg!(feature = "vulkan");
 
+        if os == "linux" && !cfg!(target_env = "gnu") {
+            return Err(LoadError::new(format!(
+                "prebuilt audio.cpp binaries require glibc Linux; set {LIB_OVERRIDE_ENV} to a compatible library"
+            )));
+        }
+
         match (os, arch, use_cuda, use_vulkan) {
             ("macos", "aarch64", _, _) => Ok(("metal", "lib-macos-arm64-metal.tar.gz")),
             ("macos", "x86_64", _, _) => Ok(("cpu", "lib-macos-x64-cpu.tar.gz")),
@@ -291,12 +297,20 @@ mod download {
 
         use super::*;
 
+        #[cfg(not(all(target_os = "linux", not(target_env = "gnu"))))]
         #[test]
         fn archive_spec_resolves_for_current_platform() {
             let (variant, suffix) =
                 archive_spec().expect("current platform should have a prebuilt archive");
             assert!(!variant.is_empty());
             assert!(suffix.ends_with(".tar.gz") || suffix.ends_with(".zip"));
+        }
+
+        #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+        #[test]
+        fn archive_spec_rejects_non_glibc_linux() {
+            let err = archive_spec().expect_err("non-glibc Linux has no prebuilt archive");
+            assert!(err.to_string().contains("glibc"));
         }
 
         #[cfg(not(windows))]

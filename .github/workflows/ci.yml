@@ -39,6 +39,42 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  msrv:
+    name: MSRV (1.95)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked
+
+  package:
+    name: Package & publish dry-run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify crate tarballs include LICENSE and README
+        run: |
+          for crate in audiocpp-sys audiocpp musicgpt; do
+            cmp -s LICENSE "$crate/LICENSE"
+            files="$(cargo package --list --locked -p "$crate")"
+            echo "$files" | grep -qx "LICENSE"
+            echo "$files" | grep -qx "README.md"
+          done
+      - run: cargo publish --dry-run --locked --workspace
+
+  musl:
+    name: Test (Linux x64 musl)
+    runs-on: ubuntu-latest
+    container:
+      image: rust:alpine
+    steps:
+      - run: apk add --no-cache git build-base
+      - uses: actions/checkout@v4
+      - run: cargo test -p audiocpp-sys --lib --locked
+
   test:
     name: Test (${{ matrix.name }})
     strategy:
@@ -47,8 +83,12 @@ jobs:
         include:
           - name: macOS ARM
             os: macos-15
+          - name: macOS Intel
+            os: macos-15-intel
           - name: Linux x64
             os: ubuntu-latest
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
           - name: Windows x64
             os: windows-latest
     runs-on: ${{ matrix.os }}
@@ -74,5 +114,9 @@ jobs:
           rm -rf "$install_root" "$test_home"
           cargo install --path musicgpt --root "$install_root" --locked
           cd "$base_dir"
+          trap '"$install_root/bin/musicgpt" --home "$test_home" daemon stop >/dev/null 2>&1 || true' EXIT
           "$install_root/bin/musicgpt" --help
           "$install_root/bin/musicgpt" --home "$test_home" models list
+          "$install_root/bin/musicgpt" --home "$test_home" daemon start
+          "$install_root/bin/musicgpt" --home "$test_home" daemon status
+          "$install_root/bin/musicgpt" --home "$test_home" daemon stop
