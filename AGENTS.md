@@ -7,12 +7,15 @@ its native binding crates.
 
 This repository is organized as a Cargo workspace:
 
-- `audiocpp-sys`: thin Rust FFI wrapper on top of https://github.com/0xShug0/audio.cpp
-  (`include/audiocpp.h`). It uses `cxx` to bind to the upstream C ABI and aims to
-  be an exact 1:1 mechanical mirror of the upstream header. Keep this crate simple
-  and very thin — strictly plumbing, zero API design.
-- Higher-level safe Rust wrapper crates and the MusicGPT CLI sit on top of
-  `audiocpp-sys` in separate workspace members.
+- `audiocpp-sys`: dump mechanical 1:1 Rust FFI mapping to https://github.com/0xShug0/audio.cpp
+  (`include/audiocpp.h`) using `cxx`. Zero opinions — if upstream made an
+  awkward C API decision, it is ported verbatim here.
+- `audiocpp`: safe, idiomatic Rust syntax sugar over `audiocpp-sys` so callers
+  never touch raw `unsafe` FFI bindings. Still unopinionated — it translates
+  `audiocpp-sys` into idiomatic Rust (`Result`, `Option`, `bool`, lifetimes,
+  safe closures) without inventing new functionality, workflows, or policy.
+- `music-gpt`: the opinionated end-user CLI (model catalog, Hugging Face
+  downloads, audio I/O, UX) built on top of `audiocpp`.
 
 ## Contributing code
 
@@ -81,15 +84,41 @@ The thin wrapper should only:
 3. Convert between Rust slices/strings and C pointers/lengths
 4. Forward calls and return `audiocpp_status` / outputs verbatim
 
-ALL ergonomic wrappers, builders, error conversions, and higher-level API design
-belong outside `audiocpp-sys`.
+ALL ergonomic wrappers, error conversions, and safe Rust APIs belong in
+`audiocpp` (or higher crates), never in `audiocpp-sys`.
+
+### `audiocpp`: The Safe Idiomatic Rust Layer
+
+`audiocpp` exists strictly to give callers a safe, idiomatic Rust interface over
+`audiocpp-sys` without requiring `unsafe`. Like `audiocpp-sys`, it takes **zero
+opinions on `audio.cpp`'s functionality** and must not invent new concepts,
+model catalogs, downloaders, or multi-step pipelines.
+
+Rules for `audiocpp`:
+
+- **Safe by construction:** callers never write `unsafe`. Enforce slice lengths,
+  borrowed result/event lifetimes, and callback lifetimes via Rust's type system.
+- **Idiomatic Rust types only:** map `audiocpp_status` + `audiocpp_last_error`
+  to `Result<T, Error>`, `NullableString` to `Option<&str>` / `Option<String>`,
+  `i32` 0/1 flags to `bool`, raw out-parameters to return structs/tuples, and C
+  callbacks to safe Rust closures.
+- **No invented functionality or policy:** do not bake in model names, default
+  prompts, option presets, file downloads, or audio encoding/playback. Those
+  belong in `music-gpt`.
+- **Full pass-through:** expose the full `audiocpp-sys` surface cleanly (models,
+  sessions, requests, results, streaming, batching, logging) so any `audio.cpp`
+  caller can use `audiocpp` directly.
 
 ### Contributing tests
 
-- Add focused, single-scenario integration tests under `tests/` wired through a
-  single `tests/main.rs` entrypoint (`autotests = false`) so Cargo compiles one
-  test binary. Keep test helpers minimal and call the `ffi::*` functions under
-  test directly.
+- **Unit tests:** place focused tests for pure, single-module logic (CLI parsing,
+  validation, encoding/decoding, helpers) directly at the bottom of the module
+  in `#[cfg(test)] mod tests { ... }`.
+- **Integration tests:** place end-to-end, FFI, filesystem, or network tests
+  under `tests/` wired through a single `tests/main.rs` entrypoint
+  (`autotests = false`) so Cargo compiles one integration test binary. Wrap each
+  test file under `tests/` in `#[cfg(test)] mod tests { ... }`.
+- Keep test helpers minimal and call the functions under test directly.
 - Do not cheat to make a failing test pass; if an upstream issue or missing model
   fixture prevents execution, `#[ignore]` it with a clear reason.
 - Running `cargo test -p audiocpp-sys` must work without manually setting
