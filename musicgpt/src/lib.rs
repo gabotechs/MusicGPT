@@ -2,6 +2,7 @@ mod cli;
 mod config;
 mod daemon;
 mod model_manager;
+mod progress;
 mod report;
 mod runner;
 mod wav;

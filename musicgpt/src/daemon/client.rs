@@ -11,6 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::os::windows::process::CommandExt;
 
 use crate::model_manager::ModelId;
+use crate::progress::ProgressDisplay;
 use crate::report::StageMetric;
 use crate::wav::AudioBuffer;
 
@@ -58,6 +59,7 @@ impl DaemonClient {
             return Ok((client, false));
         }
 
+        let _spinner = ProgressDisplay::spinner("Starting daemon...");
         let deadline = Instant::now() + AUTO_SPAWN_TIMEOUT;
         // Wait while another daemon holds the lock (starting up or shutting down)
         // so we never spawn a duplicate on top of an active or draining process.
@@ -145,7 +147,7 @@ impl DaemonClient {
         Ok(AudioStream {
             lines: BufReader::new(resp).lines(),
             stages: Vec::new(),
-            done: false,
+            progress: Some(ProgressDisplay::stderr()),
         })
     }
 
@@ -157,7 +159,8 @@ impl DaemonClient {
         let resp = check_http_status(self.http.post(self.url("/ask")).json(params).send()?)?;
         let mut lines = BufReader::new(resp).lines();
         let mut stages = Vec::new();
-        match next_stream_event(&mut lines, &mut stages)? {
+        let mut progress = ProgressDisplay::stderr();
+        match next_stream_event(&mut lines, &mut stages, &mut progress)? {
             Some(StreamEvent::Text { text }) => Ok((text, stages)),
             other => Err(DaemonError::Protocol(format!(
                 "unexpected stream event: {other:?}"
@@ -173,9 +176,10 @@ impl DaemonClient {
         let resp = check_http_status(self.http.post(self.url("/extract")).json(params).send()?)?;
         let mut lines = BufReader::new(resp).lines();
         let mut stages = Vec::new();
+        let mut progress = ProgressDisplay::stderr();
         let mut target = None;
         let mut residual = None;
-        while let Some(event) = next_stream_event(&mut lines, &mut stages)? {
+        while let Some(event) = next_stream_event(&mut lines, &mut stages, &mut progress)? {
             match event {
                 StreamEvent::Audio {
                     sample_rate,
@@ -226,7 +230,7 @@ impl DaemonClient {
 pub(crate) struct AudioStream {
     lines: io::Lines<BufReader<reqwest::blocking::Response>>,
     stages: Vec<StageMetric>,
-    done: bool,
+    progress: Option<ProgressDisplay>,
 }
 
 impl AudioStream {
@@ -239,10 +243,8 @@ impl Iterator for AudioStream {
     type Item = Result<AudioBuffer, DaemonError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
-        match next_stream_event(&mut self.lines, &mut self.stages) {
+        let progress = self.progress.as_mut()?;
+        match next_stream_event(&mut self.lines, &mut self.stages, progress) {
             Ok(Some(StreamEvent::Audio {
                 sample_rate,
                 channels,
@@ -252,19 +254,15 @@ impl Iterator for AudioStream {
                 sample_rate,
                 channels,
             })),
-            Ok(Some(StreamEvent::Done)) | Ok(None) => {
-                self.done = true;
-                None
-            }
-            Ok(Some(other)) => {
-                self.done = true;
-                Some(Err(DaemonError::Protocol(format!(
-                    "unexpected stream event: {other:?}"
-                ))))
-            }
-            Err(err) => {
-                self.done = true;
-                Some(Err(err))
+            other => {
+                self.progress = None;
+                match other {
+                    Ok(Some(StreamEvent::Done)) | Ok(None) => None,
+                    Ok(Some(ev)) => Some(Err(DaemonError::Protocol(format!(
+                        "unexpected stream event: {ev:?}"
+                    )))),
+                    Err(err) => Some(Err(err)),
+                }
             }
         }
     }
@@ -288,6 +286,7 @@ fn check_http_status(
 fn next_stream_event<R: BufRead>(
     lines: &mut io::Lines<R>,
     stages: &mut Vec<StageMetric>,
+    progress: &mut ProgressDisplay,
 ) -> Result<Option<StreamEvent>, DaemonError> {
     for line in lines.by_ref() {
         let line = line?;
@@ -297,7 +296,8 @@ fn next_stream_event<R: BufRead>(
         let event: StreamEvent = serde_json::from_str(&line)
             .map_err(|e| DaemonError::Protocol(format!("invalid NDJSON event: {e}")))?;
         match event {
-            StreamEvent::Log { message } => eprintln!("{message}"),
+            StreamEvent::Log { message } => progress.println(&message),
+            StreamEvent::Progress { message, kind } => progress.update(&message, kind),
             StreamEvent::Metric {
                 name,
                 duration_ms,
@@ -374,17 +374,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ndjson_stream_parses_metrics_events_and_remote_errors() {
-        let raw = concat!(
-            "{\"event\":\"log\",\"message\":\"hello\"}\n",
-            "{\"event\":\"metric\",\"name\":\"model.load\",\"duration_ms\":42,\"detail\":\"cache hit\"}\n",
-            "{\"event\":\"text\",\"text\":\"jazz\"}\n",
-            "{\"event\":\"error\",\"message\":\"boom\"}\n",
-        );
-        let mut lines = BufReader::new(Cursor::new(raw)).lines();
+    fn ndjson_stream_parses_progress_metrics_events_and_remote_errors() {
+        use crate::progress::ProgressKind;
+
+        let encoded = [
+            StreamEvent::Progress {
+                message: "Downloading model".into(),
+                kind: ProgressKind::Bytes {
+                    current: 512,
+                    total: Some(1024),
+                },
+            },
+            StreamEvent::Progress {
+                message: "Loading model...".into(),
+                kind: ProgressKind::Spinner,
+            },
+            StreamEvent::Progress {
+                message: "Generating".into(),
+                kind: ProgressKind::AudioMs {
+                    current: 500,
+                    total: 2000,
+                },
+            },
+            StreamEvent::Log {
+                message: "hello".into(),
+            },
+            StreamEvent::Metric {
+                name: "model.load".into(),
+                duration_ms: 42,
+                detail: Some("cache hit".into()),
+            },
+            StreamEvent::Text {
+                text: "jazz".into(),
+            },
+            StreamEvent::Error {
+                message: "boom".into(),
+            },
+        ]
+        .into_iter()
+        .map(|ev| serde_json::to_string(&ev).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+        let mut lines = BufReader::new(Cursor::new(encoded)).lines();
         let mut stages = Vec::new();
+        let mut progress = ProgressDisplay::hidden();
         assert!(matches!(
-            next_stream_event(&mut lines, &mut stages).unwrap(),
+            next_stream_event(&mut lines, &mut stages, &mut progress).unwrap(),
             Some(StreamEvent::Text { ref text }) if text == "jazz"
         ));
         assert_eq!(stages.len(), 1);
@@ -393,7 +429,7 @@ mod tests {
         assert_eq!(stages[0].detail.as_deref(), Some("cache hit"));
 
         assert!(matches!(
-            next_stream_event(&mut lines, &mut stages).unwrap_err(),
+            next_stream_event(&mut lines, &mut stages, &mut progress).unwrap_err(),
             DaemonError::Remote(ref msg) if msg == "boom"
         ));
     }

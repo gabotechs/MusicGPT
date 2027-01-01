@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{Backend, TimeAnchor};
 use crate::model_manager::ModelId;
+use crate::progress::ProgressKind;
 use crate::wav::{read_wav, AudioBuffer};
 
 /// Default duration (10 minutes) to keep an idle model loaded in memory.
@@ -314,6 +315,11 @@ pub(super) struct UnloadResponse {
 pub(super) enum StreamEvent {
     Log {
         message: String,
+    },
+    Progress {
+        message: String,
+        #[serde(flatten)]
+        kind: ProgressKind,
     },
     Metric {
         name: String,
