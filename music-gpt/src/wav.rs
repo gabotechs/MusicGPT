@@ -1,7 +1,7 @@
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 
 use audiocpp::AudioView;
-use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use hound::{SampleFormat, WavReader};
 
 /// Owned interleaved float32 PCM audio buffer.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,6 +18,8 @@ pub enum WavError {
     Hound(#[from] hound::Error),
     #[error("unsupported wav bit depth: {0}")]
     UnsupportedBits(u16),
+    #[error("stream audio format changed mid-stream")]
+    FormatChanged,
     #[error("i/o error: {0}")]
     Io(#[from] io::Error),
 }
@@ -43,31 +45,139 @@ pub fn read_wav<R: Read>(reader: R) -> Result<AudioBuffer, WavError> {
     })
 }
 
-/// Encodes `audio` as 16-bit PCM WAV bytes and writes them to `writer`.
-pub fn write_wav<W: Write>(mut writer: W, audio: AudioView<'_>) -> Result<(), WavError> {
-    let spec = WavSpec {
-        channels: audio.channels as u16,
-        sample_rate: audio.sample_rate as u32,
-        bits_per_sample: 16,
-        sample_format: SampleFormat::Int,
-    };
-    // hound::WavWriter requires Seek, so buffer in memory to support non-seekable writers like stdout.
-    let mut bytes = Vec::with_capacity(44 + audio.samples.len() * 2);
-    {
-        let mut wav = WavWriter::new(Cursor::new(&mut bytes), spec)?;
-        for &s in audio.samples {
-            let pcm = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
-            wav.write_sample(pcm)?;
+/// Encodes `audio` as 16-bit PCM WAV bytes with exact header lengths and writes them to `writer`.
+pub fn write_wav<W: Write>(writer: W, audio: AudioView<'_>) -> Result<(), WavError> {
+    let mut out = BufWriter::new(writer);
+    let data_bytes = u32::try_from(audio.samples.len() * 2).unwrap_or(u32::MAX);
+    write_wav_header(
+        &mut out,
+        audio.sample_rate as u32,
+        audio.channels as u16,
+        Some(data_bytes),
+    )?;
+    write_pcm16_samples(&mut out, audio.samples)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Incrementally encodes 16-bit PCM WAV chunks to a writer as audio arrives.
+///
+/// Emits a standard streaming RIFF/WAV header (`0xFFFFFFFF` sizes) on the first chunk so
+/// non-seekable pipes (`stdout`) can be consumed immediately. Call [`Self::finish_seekable`]
+/// for files to patch exact RIFF/data byte lengths on completion.
+pub struct StreamingWavWriter<W: Write> {
+    writer: BufWriter<W>,
+    format: Option<(u32, u16)>,
+    frames_written: u64,
+    data_bytes: u64,
+}
+
+impl<W: Write> StreamingWavWriter<W> {
+    /// Wraps `writer` for incremental WAV encoding.
+    pub fn new(writer: W) -> Self {
+        Self {
+            writer: BufWriter::new(writer),
+            format: None,
+            frames_written: 0,
+            data_bytes: 0,
         }
-        wav.finalize()?;
     }
-    writer.write_all(&bytes)?;
-    writer.flush()?;
+
+    /// Writes and flushes one interleaved f32 PCM chunk.
+    pub fn write_chunk(&mut self, audio: AudioView<'_>) -> Result<(), WavError> {
+        if audio.samples.is_empty() {
+            return Ok(());
+        }
+        let fmt = (audio.sample_rate as u32, audio.channels as u16);
+        match self.format {
+            None => {
+                write_wav_header(&mut self.writer, fmt.0, fmt.1, None)?;
+                self.format = Some(fmt);
+            }
+            Some(prev) if prev != fmt => return Err(WavError::FormatChanged),
+            Some(_) => {}
+        }
+        write_pcm16_samples(&mut self.writer, audio.samples)?;
+        self.writer.flush()?;
+        self.frames_written += audio.frames as u64;
+        self.data_bytes += (audio.samples.len() * 2) as u64;
+        Ok(())
+    }
+
+    /// Audio format `(sample_rate, channels)` observed on the stream, if any chunks were written.
+    pub fn format(&self) -> Option<(u32, u16)> {
+        self.format
+    }
+
+    /// Total frames written so far.
+    pub fn frames_written(&self) -> u64 {
+        self.frames_written
+    }
+
+    /// Flushes a non-seekable stream (such as `stdout`), leaving streaming `0xFFFFFFFF` sizes.
+    pub fn finish_stream(mut self) -> Result<(), WavError> {
+        self.writer.flush()?;
+        Ok(())
+    }
+}
+
+impl<W: Write + Seek> StreamingWavWriter<W> {
+    /// Flushes and patches the RIFF/data header lengths on a seekable file.
+    pub fn finish_seekable(mut self) -> Result<(), WavError> {
+        self.writer.flush()?;
+        if self.format.is_some() {
+            let mut inner = self.writer.into_inner().map_err(|e| e.into_error())?;
+            let data_size = u32::try_from(self.data_bytes).unwrap_or(u32::MAX);
+            let riff_size = data_size.saturating_add(36);
+            inner.seek(SeekFrom::Start(4))?;
+            inner.write_all(&riff_size.to_le_bytes())?;
+            inner.seek(SeekFrom::Start(40))?;
+            inner.write_all(&data_size.to_le_bytes())?;
+            inner.flush()?;
+        }
+        Ok(())
+    }
+}
+
+fn write_wav_header<W: Write>(
+    writer: &mut W,
+    sample_rate: u32,
+    channels: u16,
+    data_bytes: Option<u32>,
+) -> io::Result<()> {
+    let data_size = data_bytes.unwrap_or(u32::MAX);
+    let riff_size = data_bytes.map_or(u32::MAX, |n| n.saturating_add(36));
+    let byte_rate = sample_rate * channels as u32 * 2;
+    let block_align = channels * 2;
+
+    writer.write_all(b"RIFF")?;
+    writer.write_all(&riff_size.to_le_bytes())?;
+    writer.write_all(b"WAVE")?;
+    writer.write_all(b"fmt ")?;
+    writer.write_all(&16u32.to_le_bytes())?;
+    writer.write_all(&1u16.to_le_bytes())?; // PCM
+    writer.write_all(&channels.to_le_bytes())?;
+    writer.write_all(&sample_rate.to_le_bytes())?;
+    writer.write_all(&byte_rate.to_le_bytes())?;
+    writer.write_all(&block_align.to_le_bytes())?;
+    writer.write_all(&16u16.to_le_bytes())?;
+    writer.write_all(b"data")?;
+    writer.write_all(&data_size.to_le_bytes())?;
+    Ok(())
+}
+
+fn write_pcm16_samples<W: Write>(writer: &mut W, samples: &[f32]) -> io::Result<()> {
+    for &s in samples {
+        let pcm = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+        writer.write_all(&pcm.to_le_bytes())?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
 
     #[test]
@@ -90,5 +200,69 @@ mod tests {
         for (a, b) in input.iter().zip(decoded.samples.iter()) {
             assert!((a - b).abs() < 1e-3, "sample mismatch: {a} vs {b}");
         }
+    }
+
+    #[test]
+    fn streaming_wav_seekable_patches_exact_sizes_and_matches_one_shot() {
+        let chunk_a = [0.0_f32, 0.5, -0.5, 0.25];
+        let chunk_b = [1.0_f32, -1.0];
+        let combined = [0.0_f32, 0.5, -0.5, 0.25, 1.0, -1.0];
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut w = StreamingWavWriter::new(&mut cursor);
+            w.write_chunk(AudioView {
+                samples: &chunk_a,
+                frames: 2,
+                sample_rate: 48_000,
+                channels: 2,
+            })
+            .unwrap();
+            w.write_chunk(AudioView {
+                samples: &chunk_b,
+                frames: 1,
+                sample_rate: 48_000,
+                channels: 2,
+            })
+            .unwrap();
+            assert_eq!(w.frames_written(), 3);
+            w.finish_seekable().unwrap();
+        }
+
+        let mut expected = Vec::new();
+        write_wav(
+            &mut expected,
+            AudioView {
+                samples: &combined,
+                frames: 3,
+                sample_rate: 48_000,
+                channels: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(cursor.into_inner(), expected);
+    }
+
+    #[test]
+    fn streaming_wav_non_seekable_writes_streaming_unknown_sizes() {
+        let mut buf = Vec::new();
+        let mut w = StreamingWavWriter::new(&mut buf);
+        w.write_chunk(AudioView {
+            samples: &[0.25, -0.25],
+            frames: 1,
+            sample_rate: 48_000,
+            channels: 2,
+        })
+        .unwrap();
+        w.finish_stream().unwrap();
+
+        assert_eq!(&buf[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(buf[4..8].try_into().unwrap()), u32::MAX);
+        assert_eq!(&buf[36..40], b"data");
+        assert_eq!(
+            u32::from_le_bytes(buf[40..44].try_into().unwrap()),
+            u32::MAX
+        );
+        assert_eq!(buf.len(), 44 + 4);
     }
 }
