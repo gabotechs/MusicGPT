@@ -1,4 +1,5 @@
 mod client;
+mod memory;
 mod protocol;
 mod server;
 mod worker;

@@ -49,24 +49,64 @@ impl fmt::Display for StageMetric {
     }
 }
 
+/// Summary of a cached execution session attached to a resident model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSessionMetric {
+    pub task: String,
+    pub mode: String,
+    pub backend: String,
+    pub device: Option<String>,
+    pub low_mem: bool,
+}
+
+impl fmt::Display for LoadedSessionMetric {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{} on {}", self.task, self.mode, self.backend)?;
+        if let Some(device) = &self.device {
+            write!(f, " ({device})")?;
+        }
+        if self.low_mem {
+            write!(f, ", low-mem")?;
+        }
+        Ok(())
+    }
+}
+
 /// Snapshot of a model resident in the daemon at the time of `daemon status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedModelMetric {
     pub model: String,
-    pub sessions: usize,
+    pub file_bytes: u64,
+    pub memory_bytes: Option<u64>,
+    pub sessions: Vec<LoadedSessionMetric>,
+    pub loaded_secs: u64,
     pub idle_secs: u64,
+    pub expires_in_secs: Option<u64>,
 }
 
 impl fmt::Display for LoadedModelMetric {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} ({} session{}, idle {}s)",
-            self.model,
-            self.sessions,
-            if self.sessions == 1 { "" } else { "s" },
-            self.idle_secs
-        )
+        write!(f, "{} (", self.model)?;
+        if let Some(mem) = self.memory_bytes {
+            write!(f, "{} RAM, ", format_bytes(mem))?;
+        }
+        write!(f, "{} file, ", format_bytes(self.file_bytes))?;
+        let n = self.sessions.len();
+        write!(f, "{n} session{}", if n == 1 { "" } else { "s" })?;
+        if !self.sessions.is_empty() {
+            write!(f, ": ")?;
+            for (i, s) in self.sessions.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{s}")?;
+            }
+        }
+        write!(f, ", idle {}s", self.idle_secs)?;
+        if let Some(rem) = self.expires_in_secs {
+            write!(f, ", expires in {rem}s")?;
+        }
+        write!(f, ")")
     }
 }
 
@@ -178,8 +218,11 @@ pub struct DaemonStatusOutcome {
     pub running: bool,
     pub pid: Option<u32>,
     pub addr: Option<String>,
+    pub memory_bytes: Option<u64>,
+    pub peak_memory_bytes: Option<u64>,
     pub max_loaded_models: Option<usize>,
     pub keep_alive_secs: Option<u64>,
+    pub idle_exit_secs: Option<u64>,
     pub busy_model: Option<String>,
     pub loaded_models: Vec<LoadedModelMetric>,
 }
@@ -197,6 +240,13 @@ impl fmt::Display for DaemonStatusOutcome {
         if let Some(addr) = &self.addr {
             writeln!(f, "  addr: {addr}")?;
         }
+        if let Some(mem) = self.memory_bytes {
+            writeln!(
+                f,
+                "  memory: {}",
+                format_memory_summary(mem, self.peak_memory_bytes)
+            )?;
+        }
         if let Some(max) = self.max_loaded_models {
             writeln!(f, "  slots: {}/{max}", self.loaded_models.len())?;
         }
@@ -205,6 +255,9 @@ impl fmt::Display for DaemonStatusOutcome {
             "  keep_alive: {}",
             format_keep_alive(self.keep_alive_secs)
         )?;
+        if let Some(idle_exit) = self.idle_exit_secs {
+            writeln!(f, "  idle_exit: {idle_exit}s")?;
+        }
         if let Some(busy) = &self.busy_model {
             writeln!(f, "  busy: {busy}")?;
         }
@@ -330,6 +383,37 @@ pub(crate) fn format_keep_alive(secs: Option<u64>) -> String {
     }
 }
 
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * KIB;
+    const GIB: f64 = 1024.0 * MIB;
+    const TIB: f64 = 1024.0 * GIB;
+
+    let b = bytes as f64;
+    if b >= TIB {
+        format!("{:.2} TiB", b / TIB)
+    } else if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub(crate) fn format_memory_summary(resident_bytes: u64, peak_bytes: Option<u64>) -> String {
+    match peak_bytes {
+        Some(peak) => format!(
+            "{} (peak {})",
+            format_bytes(resident_bytes),
+            format_bytes(peak)
+        ),
+        None => format_bytes(resident_bytes),
+    }
+}
+
 fn format_output(path: Option<&std::path::Path>) -> String {
     path.map_or_else(|| "stdout".to_string(), |p| p.display().to_string())
 }
@@ -348,5 +432,24 @@ fn format_duration(duration: Duration) -> String {
         format!("{secs:.2}s")
     } else {
         format!("{:.1}ms", secs * 1000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_byte_sizes_across_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+        assert_eq!(format_bytes(15 * 1024 * 1024), "15.0 MiB");
+        assert_eq!(format_bytes(1_683_576_608), "1.57 GiB");
+        assert_eq!(format_bytes(2 * 1024u64.pow(4)), "2.00 TiB");
+        assert_eq!(
+            format_memory_summary(15 * 1024 * 1024, Some(32 * 1024 * 1024)),
+            "15.0 MiB (peak 32.0 MiB)"
+        );
     }
 }

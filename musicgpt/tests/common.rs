@@ -32,7 +32,13 @@ pub fn snapshot_settings(home: &Path) -> insta::Settings {
     settings.add_filter(r"<HOME>\\", "<HOME>/");
     settings.add_filter(r"127\.0\.0\.1:\d+", "127.0.0.1:<PORT>");
     settings.add_filter(r"pid: \d+", "pid: <PID>");
+    settings.add_filter(
+        r"memory: \d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB) \(peak \d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)\)",
+        "memory: <MEM> (peak <MEM>)",
+    );
+    settings.add_filter(r"\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB) RAM", "<MEM> RAM");
     settings.add_filter(r"idle \d+s", "idle <IDLE>");
+    settings.add_filter(r"expires in \d+s", "expires in <TTL>");
     settings.add_filter(r"\(\d+\.\d+(?:ms|s)\)", "(<DURATION>)");
     settings.add_filter(r"total: \d+\.\d+(?:ms|s)", "total: <DURATION>");
     settings

@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use insta::assert_snapshot;
+    use musicgpt::RunOutcome;
     use tempfile::TempDir;
 
     use crate::common::{
@@ -126,16 +127,36 @@ mod tests {
         assert_non_silent_wav(&out_second, 44_100, 2, 44_100);
 
         let status = run_cli(home.path(), &["daemon", "status"]).unwrap();
+        if let RunOutcome::DaemonStatus(ref s) = status.outcome {
+            let daemon_mem = s.memory_bytes.expect("daemon should report memory_bytes");
+            let daemon_peak = s
+                .peak_memory_bytes
+                .expect("daemon should report peak_memory_bytes");
+            assert!(daemon_mem > 0);
+            assert!(daemon_peak >= daemon_mem);
+            assert_eq!(s.loaded_models.len(), 1);
+            let loaded = &s.loaded_models[0];
+            assert!(loaded.file_bytes > 1_000_000_000);
+            assert!(
+                loaded.memory_bytes.unwrap_or(0) > 0,
+                "expected loaded model memory_bytes > 0"
+            );
+            assert_eq!(loaded.sessions.len(), 1);
+            assert_eq!(loaded.sessions[0].backend, "cpu");
+        } else {
+            panic!("expected DaemonStatus outcome");
+        }
         assert_snapshot!(status, @"
         outcome:
           daemon.status
             running: true
             pid: <PID>
             addr: 127.0.0.1:<PORT>
+            memory: <MEM> (peak <MEM>)
             slots: 1/1
             keep_alive: forever
             loaded:
-              - stable-audio-3-small (1 session, idle <IDLE>)
+              - stable-audio-3-small (<MEM> RAM, 1.57 GiB file, 1 session: gen/offline on cpu, idle <IDLE>)
         stages:
           - daemon.status (<DURATION>) [127.0.0.1:<PORT>]
         total: <DURATION>

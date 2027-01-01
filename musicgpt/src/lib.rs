@@ -9,7 +9,7 @@ mod wav;
 pub use cli::Args;
 pub use report::{
     AskOutcome, DaemonStartedOutcome, DaemonStatusOutcome, DaemonStoppedOutcome,
-    DaemonUnloadedOutcome, ExtractOutcome, GenerateOutcome, LoadedModelMetric, ModelDefaultOutcome,
-    ModelsListedOutcome, RunOutcome, RunReport, StageMetric,
+    DaemonUnloadedOutcome, ExtractOutcome, GenerateOutcome, LoadedModelMetric, LoadedSessionMetric,
+    ModelDefaultOutcome, ModelsListedOutcome, RunOutcome, RunReport, StageMetric,
 };
 pub use runner::run;
