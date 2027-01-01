@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Safe, idiomatic Rust wrapper over audiocpp-sys"
+links = "audiocpp_runtime"
 autotests = false
 
 [[test]]
