@@ -35,6 +35,8 @@ pub fn home_dir() -> Result<PathBuf, ConfigError> {
 pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<ModelId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ask_model: Option<ModelId>,
 }
 
 impl Config {
@@ -73,9 +75,16 @@ impl Config {
         Ok(())
     }
 
-    /// Resolves the model to use: CLI `--model` override > `config.default_model` > built-in default.
+    /// Resolves the generation model: CLI `--model` > `config.default_model` > built-in default.
     pub fn effective_model(&self, cli_override: Option<ModelId>) -> ModelId {
         cli_override.or(self.default_model).unwrap_or_default()
+    }
+
+    /// Resolves the audio Q&A model: CLI `--model` > `config.default_ask_model` > built-in default.
+    pub fn effective_ask_model(&self, cli_override: Option<ModelId>) -> ModelId {
+        cli_override
+            .or(self.default_ask_model)
+            .unwrap_or(ModelId::DEFAULT_ASK)
     }
 }
 
@@ -92,14 +101,16 @@ mod tests {
 
         assert_eq!(cfg, Config::default());
         assert_eq!(cfg.effective_model(None), ModelId::StableAudio3Small);
+        assert_eq!(cfg.effective_ask_model(None), ModelId::AudioFlamingoNext);
     }
 
     #[test]
-    fn save_and_load_roundtrips_default_model() {
+    fn save_and_load_roundtrips_default_models() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("nested").join("config.json");
         let cfg = Config {
             default_model: Some(ModelId::MagentaRt2Base),
+            default_ask_model: Some(ModelId::MusicFlamingo2601),
         };
 
         cfg.save_to(&path).unwrap();
@@ -108,18 +119,25 @@ mod tests {
 
         assert_eq!(loaded, cfg);
         assert!(raw.contains("\"magenta-rt2-base\""));
+        assert!(raw.contains("\"music-flamingo-2601\""));
     }
 
     #[test]
-    fn cli_model_flag_overrides_saved_default() {
+    fn cli_model_flag_overrides_saved_defaults() {
         let cfg = Config {
             default_model: Some(ModelId::MagentaRt2Small),
+            default_ask_model: Some(ModelId::MusicFlamingo2601),
         };
 
         assert_eq!(cfg.effective_model(None), ModelId::MagentaRt2Small);
         assert_eq!(
             cfg.effective_model(Some(ModelId::AceMusicV1Flash)),
             ModelId::AceMusicV1Flash
+        );
+        assert_eq!(cfg.effective_ask_model(None), ModelId::MusicFlamingo2601);
+        assert_eq!(
+            cfg.effective_ask_model(Some(ModelId::AudioFlamingoNext)),
+            ModelId::AudioFlamingoNext
         );
     }
 }

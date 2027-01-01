@@ -10,7 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::config;
 
-/// Supported built-in music generation models.
+/// High-level workflow category for a built-in model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelKind {
+    Generate,
+    Ask,
+}
+
+/// Supported built-in models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum, Serialize, Deserialize)]
 pub enum ModelId {
     #[default]
@@ -32,9 +39,18 @@ pub enum ModelId {
     #[value(name = "ace-step-1.5-turbo")]
     #[serde(rename = "ace-step-1.5-turbo")]
     AceStep15Turbo,
+    #[value(name = "audio-flamingo-next")]
+    #[serde(rename = "audio-flamingo-next")]
+    AudioFlamingoNext,
+    #[value(name = "music-flamingo-2601")]
+    #[serde(rename = "music-flamingo-2601")]
+    MusicFlamingo2601,
 }
 
 impl ModelId {
+    /// Default model for `musicgpt ask`.
+    pub const DEFAULT_ASK: ModelId = ModelId::AudioFlamingoNext;
+
     /// All built-in models in display order.
     pub const ALL: &'static [ModelId] = &[
         ModelId::StableAudio3Small,
@@ -43,6 +59,8 @@ impl ModelId {
         ModelId::MagentaRt2Base,
         ModelId::AceMusicV1Flash,
         ModelId::AceStep15Turbo,
+        ModelId::AudioFlamingoNext,
+        ModelId::MusicFlamingo2601,
     ];
 
     /// Static metadata for this model.
@@ -54,6 +72,8 @@ impl ModelId {
             ModelId::MagentaRt2Base => &MAGENTA_RT2_BASE,
             ModelId::AceMusicV1Flash => &ACE_MUSIC_V1_FLASH,
             ModelId::AceStep15Turbo => &ACE_STEP_15_TURBO,
+            ModelId::AudioFlamingoNext => &AUDIO_FLAMINGO_NEXT,
+            ModelId::MusicFlamingo2601 => &MUSIC_FLAMINGO_2601,
         }
     }
 }
@@ -80,6 +100,7 @@ impl FromStr for ModelId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSpec {
     pub id: ModelId,
+    pub kind: ModelKind,
     pub slug: &'static str,
     pub display_name: &'static str,
     pub description: &'static str,
@@ -95,6 +116,7 @@ pub struct ModelSpec {
 
 const STABLE_AUDIO_3_SMALL: ModelSpec = ModelSpec {
     id: ModelId::StableAudio3Small,
+    kind: ModelKind::Generate,
     slug: "stable-audio-3-small",
     display_name: "Stable Audio 3 Small Music (Q8_0)",
     description: "Fast 8-step diffusion text-to-music and audio remixing (44.1 kHz stereo)",
@@ -110,6 +132,7 @@ const STABLE_AUDIO_3_SMALL: ModelSpec = ModelSpec {
 
 const STABLE_AUDIO_3_MEDIUM: ModelSpec = ModelSpec {
     id: ModelId::StableAudio3Medium,
+    kind: ModelKind::Generate,
     slug: "stable-audio-3-medium",
     display_name: "Stable Audio 3 Medium (Q8_0)",
     description: "Higher-fidelity Stable Audio 3 diffusion model for music and remixing",
@@ -125,6 +148,7 @@ const STABLE_AUDIO_3_MEDIUM: ModelSpec = ModelSpec {
 
 const MAGENTA_RT2_SMALL: ModelSpec = ModelSpec {
     id: ModelId::MagentaRt2Small,
+    kind: ModelKind::Generate,
     slug: "magenta-rt2-small",
     display_name: "Magenta RealTime 2 Small (Q8_0)",
     description: "Lightweight 230M model with sub-second live streaming (48 kHz stereo)",
@@ -140,6 +164,7 @@ const MAGENTA_RT2_SMALL: ModelSpec = ModelSpec {
 
 const MAGENTA_RT2_BASE: ModelSpec = ModelSpec {
     id: ModelId::MagentaRt2Base,
+    kind: ModelKind::Generate,
     slug: "magenta-rt2-base",
     display_name: "Magenta RealTime 2 Base (Q8_0)",
     description: "Larger 2.4B Magenta RealTime 2 with live streaming (48 kHz stereo)",
@@ -155,6 +180,7 @@ const MAGENTA_RT2_BASE: ModelSpec = ModelSpec {
 
 const ACE_MUSIC_V1_FLASH: ModelSpec = ModelSpec {
     id: ModelId::AceMusicV1Flash,
+    kind: ModelKind::Generate,
     slug: "ace-music-v1-flash",
     display_name: "ACE Music V1 Flash (Q4_0)",
     description: "Full songs with singing vocals and streaming output",
@@ -170,6 +196,7 @@ const ACE_MUSIC_V1_FLASH: ModelSpec = ModelSpec {
 
 const ACE_STEP_15_TURBO: ModelSpec = ModelSpec {
     id: ModelId::AceStep15Turbo,
+    kind: ModelKind::Generate,
     slug: "ace-step-1.5-turbo",
     display_name: "ACE-Step 1.5 Turbo (Q8_0)",
     description: "Multilingual full-song generation with vocals and audio cover mode",
@@ -181,6 +208,38 @@ const ACE_STEP_15_TURBO: ModelSpec = ModelSpec {
     hf_filename: "ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-q8_0.gguf",
     local_filename: "ace-step-1.5-turbo-q8_0.gguf",
     approx_bytes: 6_185_468_096,
+};
+
+const AUDIO_FLAMINGO_NEXT: ModelSpec = ModelSpec {
+    id: ModelId::AudioFlamingoNext,
+    kind: ModelKind::Ask,
+    slug: "audio-flamingo-next",
+    display_name: "Audio Flamingo Next (Q4_K)",
+    description: "General audio, music, and speech Q&A and captioning (up to 30 min; non-commercial)",
+    capabilities: &["audio-qa", "transcription"],
+    example: "musicgpt ask song.wav \"What instruments, genre, and mood are in this track?\"",
+    audiocpp_family: "audio_flamingo",
+    hf_owner: "audio-cpp",
+    hf_repo: "Audio-Flamingo-GGUF",
+    hf_filename: "audio-flamingo-next-q4_k.gguf",
+    local_filename: "audio-flamingo-next-q4_k.gguf",
+    approx_bytes: 5_455_139_584,
+};
+
+const MUSIC_FLAMINGO_2601: ModelSpec = ModelSpec {
+    id: ModelId::MusicFlamingo2601,
+    kind: ModelKind::Ask,
+    slug: "music-flamingo-2601",
+    display_name: "Music Flamingo 2601 (Q8_0)",
+    description: "Music-specialized Q&A for instruments, harmony, structure, and production (up to 20 min; non-commercial)",
+    capabilities: &["audio-qa", "music-analysis"],
+    example: "musicgpt ask song.wav \"Break down the instrumentation, tempo, and song structure\" --model music-flamingo-2601",
+    audiocpp_family: "audio_flamingo",
+    hf_owner: "audio-cpp",
+    hf_repo: "Audio-Flamingo-GGUF",
+    hf_filename: "music-flamingo-2601-q8_0.gguf",
+    local_filename: "music-flamingo-2601-q8_0.gguf",
+    approx_bytes: 9_312_778_080,
 };
 
 /// Byte-level progress snapshot emitted during a model download.
