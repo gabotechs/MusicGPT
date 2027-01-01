@@ -7,6 +7,10 @@ description = "Low-level 1:1 FFI bindings to audio.cpp using cxx"
 links = "audiocpp"
 autotests = false
 
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
 [features]
 default = []
 cuda = []
@@ -14,6 +18,9 @@ vulkan = []
 
 [dependencies]
 cxx = "1.0"
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["blocking"] }
 
 [build-dependencies]
 cxx-build = "1.0"
