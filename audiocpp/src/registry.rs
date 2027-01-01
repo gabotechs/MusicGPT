@@ -2,11 +2,12 @@ use std::fmt;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
-use audiocpp_sys::{self, audiocpp_registry, lib};
+use audiocpp_sys::audiocpp_registry;
 
 use crate::error::{check, cstr_to_string, opt_cstr_ptr, opt_cstring, to_cstring, Error, Result};
 use crate::model::Model;
 use crate::options::{ModelConfig, Options};
+use crate::{lib, try_lib};
 
 /// Registry of compiled-in `audio.cpp` model families.
 pub struct Registry {
@@ -31,8 +32,7 @@ impl Registry {
     }
 
     fn create_inner(config_path: Option<&str>) -> Result<Self> {
-        let api = audiocpp_sys::try_lib().map_err(|err| Error::load_failed(err.to_string()))?;
-        crate::sync_log_callback(api);
+        let api = try_lib()?;
         let cfg_c = opt_cstring(config_path)?;
         let cfg_ptr = opt_cstr_ptr(&cfg_c);
         let mut raw = ptr::null_mut();

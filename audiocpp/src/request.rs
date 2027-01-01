@@ -2,11 +2,12 @@ use std::ffi::{c_char, c_void, CString};
 use std::fmt;
 use std::ptr::NonNull;
 
-use audiocpp_sys::{audiocpp_artifact_kind, audiocpp_request, lib};
+use audiocpp_sys::{audiocpp_artifact_kind, audiocpp_request};
 
 use crate::error::{
     check, opt_cstr_ptr, opt_cstring, slice_ptr, to_cstring, validate_pcm_frames, Result,
 };
+use crate::lib;
 
 /// Opaque artifact payload category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

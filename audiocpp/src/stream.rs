@@ -3,10 +3,11 @@ use std::ptr::NonNull;
 
 use audiocpp_sys::{
     audiocpp_event, audiocpp_result, audiocpp_stream_input_kind, audiocpp_stream_output_kind,
-    audiocpp_voice_activity_kind, lib,
+    audiocpp_voice_activity_kind,
 };
 
 use crate::error::{check, Result};
+use crate::lib;
 use crate::result::{AudioResult, EventResult};
 
 /// Streaming input contract advertised by a session.

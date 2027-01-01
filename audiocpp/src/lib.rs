@@ -15,9 +15,9 @@ mod stream;
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
-use audiocpp_sys::{self, audiocpp_log_level, lib, AudiocppLib};
+use audiocpp_sys::{self, audiocpp_log_level, AudiocppLib};
 
 pub use audiocpp_sys::{
     AUDIOCPP_ABI_VERSION_MAJOR, AUDIOCPP_ABI_VERSION_MINOR, AUDIOCPP_ABI_VERSION_PATCH,
@@ -93,6 +93,17 @@ static LOG_CALLBACK: RwLock<Option<LogCallback>> = RwLock::new(None);
 // Kept separate from `LOG_CALLBACK` so `audiocpp_log_set` is never called while
 // holding `LOG_CALLBACK.write()`, avoiding AB-BA deadlocks with C++'s log mutex.
 static LOG_SET_LOCK: Mutex<()> = Mutex::new(());
+static LOG_SYNCED: OnceLock<()> = OnceLock::new();
+
+pub(crate) fn try_lib() -> Result<&'static AudiocppLib> {
+    let api = audiocpp_sys::try_lib().map_err(|err| Error::load_failed(err.to_string()))?;
+    LOG_SYNCED.get_or_init(|| sync_log_callback(api));
+    Ok(api)
+}
+
+pub(crate) fn lib() -> &'static AudiocppLib {
+    try_lib().expect("failed to load libaudiocpp")
+}
 
 /// Registers a process-global log callback for `audio.cpp`.
 ///
@@ -121,7 +132,7 @@ pub fn clear_log_callback() {
     *LOG_CALLBACK.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-pub(crate) fn sync_log_callback(api: &AudiocppLib) {
+fn sync_log_callback(api: &AudiocppLib) {
     let _set_guard = LOG_SET_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let has_cb = LOG_CALLBACK
         .read()

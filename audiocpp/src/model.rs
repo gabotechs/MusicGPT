@@ -1,9 +1,10 @@
 use std::fmt;
 use std::ptr::{self, NonNull};
 
-use audiocpp_sys::{audiocpp_model, lib};
+use audiocpp_sys::audiocpp_model;
 
 use crate::error::{check, cstr_to_string, to_cstring, Result};
+use crate::lib;
 use crate::options::{BackendConfig, OptionInfo, OptionScope, Options};
 use crate::session::Session;
 

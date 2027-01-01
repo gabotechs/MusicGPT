@@ -4,9 +4,10 @@ use std::ops::Deref;
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use audiocpp_sys::{audiocpp_artifact_kind, audiocpp_result, lib};
+use audiocpp_sys::{audiocpp_artifact_kind, audiocpp_result};
 
 use crate::error::{check, cstr_to_string, Result};
+use crate::lib;
 use crate::request::ArtifactKind;
 use crate::stream::Event;
 

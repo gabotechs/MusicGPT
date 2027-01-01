@@ -3,10 +3,11 @@ use std::fmt;
 use std::ptr::NonNull;
 
 use audiocpp_sys::{
-    audiocpp_backend_config, audiocpp_model_config, audiocpp_option_scope, audiocpp_options, lib,
+    audiocpp_backend_config, audiocpp_model_config, audiocpp_option_scope, audiocpp_options,
 };
 
 use crate::error::{check, opt_cstr_ptr, opt_cstring, to_cstring, Result};
+use crate::lib;
 
 /// Scope in which a model option applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

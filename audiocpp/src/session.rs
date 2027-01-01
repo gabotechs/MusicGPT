@@ -5,10 +5,11 @@ use std::ptr::{self, NonNull};
 
 use audiocpp_sys::{
     audiocpp_event, audiocpp_request, audiocpp_result, audiocpp_session,
-    audiocpp_stream_input_kind, audiocpp_stream_output_kind, lib,
+    audiocpp_stream_input_kind, audiocpp_stream_output_kind,
 };
 
 use crate::error::{check, cstr_to_string, slice_mut_ptr, slice_ptr, validate_pcm_frames, Result};
+use crate::lib;
 use crate::options::BackendInfo;
 use crate::request::Request;
 use crate::result::AudioResult;
