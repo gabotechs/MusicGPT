@@ -4,6 +4,8 @@ description: >-
   Maintainer workflow for cutting and publishing a new release of MusicGPT
   (`audiocpp-sys`, `audiocpp`, `musicgpt`) to crates.io and GitHub Releases.
   Use when asked to release, publish a new version, or cut a GitHub release.
+metadata:
+  internal: true
 ---
 
 # Release MusicGPT
