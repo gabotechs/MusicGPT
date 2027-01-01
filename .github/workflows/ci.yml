@@ -60,4 +60,19 @@ jobs:
         with:
           path: target/audiocpp-test-fixtures
           key: audiocpp-fixtures-${{ hashFiles('audiocpp-sys/tests/fixtures.rs') }}
+      - uses: actions/cache@v4
+        with:
+          path: target/musicgpt-test-models
+          key: musicgpt-test-models-v1
       - run: cargo test --workspace
+      - name: Smoke-test cargo install
+        shell: bash
+        run: |
+          base_dir="$(cd "${RUNNER_TEMP:-/tmp}" && pwd)"
+          install_root="$base_dir/musicgpt-install"
+          test_home="$base_dir/musicgpt-home"
+          rm -rf "$install_root" "$test_home"
+          cargo install --path musicgpt --root "$install_root" --locked
+          cd "$base_dir"
+          "$install_root/bin/musicgpt" --help
+          "$install_root/bin/musicgpt" --home "$test_home" models list

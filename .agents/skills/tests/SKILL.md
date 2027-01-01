@@ -80,9 +80,8 @@ assert_snapshot!(report, @"...");
 - Lock binding parity where drift is likely: ABI/version checks, enum
   discriminants, NULL vs empty string handling, error status propagation,
   callback plumbing, and handle ownership/lifetimes.
-- `cargo test -p audiocpp-sys` must pass without manually setting
-  `LD_LIBRARY_PATH` or `DYLD_LIBRARY_PATH` (fix `audiocpp-sys/build.rs` if
-  needed).
+- `cargo test -p audiocpp-sys` must pass out of the box without manually
+  setting `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, or `AUDIOCPP_LIB`.
 
 ## 4. Discipline & Verification
 

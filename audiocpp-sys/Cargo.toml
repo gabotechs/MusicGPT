@@ -4,29 +4,36 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/gabotechs/MusicGPT"
-description = "Low-level 1:1 FFI bindings to audio.cpp using cxx"
-links = "audiocpp"
+description = "Low-level 1:1 dynamic FFI bindings to audio.cpp using libloading"
 autotests = false
 
 [[test]]
 name = "integration"
 path = "tests/main.rs"
 
+[[example]]
+name = "generate_bindings"
+required-features = ["bindgen"]
+
 [features]
-default = []
+default = ["download"]
+download = ["dep:reqwest", "dep:flate2", "dep:tar", "dep:zip"]
 cuda = []
 vulkan = []
+bindgen = ["dep:bindgen"]
 
 [dependencies]
-cxx = "1.0"
+bindgen = { version = "0.71", optional = true }
+libloading = "0.8"
+reqwest = { version = "0.13", features = ["blocking"], optional = true }
+
+[target.'cfg(not(windows))'.dependencies]
+flate2 = { version = "1.0", optional = true }
+tar = { version = "0.4", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "2.2", default-features = false, features = ["deflate"], optional = true }
 
 [dev-dependencies]
-reqwest = { version = "0.12", features = ["blocking"] }
-
-[build-dependencies]
-cxx-build = "1.0"
-flate2 = "1.0"
-reqwest = { version = "0.12", features = ["blocking"] }
-tar = "0.4"
-which = "7.0"
-zip = "2.2"
+reqwest = { version = "0.13", features = ["blocking"] }
+tempfile = "3"

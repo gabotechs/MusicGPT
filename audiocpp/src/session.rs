@@ -1,12 +1,15 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::ptr;
+use std::ptr::{self, NonNull};
 
-use audiocpp_sys::ffi;
-use cxx::UniquePtr;
+use audiocpp_sys::{
+    audiocpp_event, audiocpp_request, audiocpp_result, audiocpp_session,
+    audiocpp_stream_input_kind, audiocpp_stream_output_kind,
+};
 
-use crate::error::{check, validate_pcm_frames, Result, Status};
+use crate::error::{check, cstr_to_string, slice_mut_ptr, slice_ptr, validate_pcm_frames, Result};
+use crate::lib;
 use crate::options::BackendInfo;
 use crate::request::Request;
 use crate::result::AudioResult;
@@ -16,83 +19,89 @@ type BoxedEventCallback = Box<dyn Fn(&Event) + Send>;
 
 /// Execution session created from a loaded [`crate::Model`].
 pub struct Session {
-    inner: UniquePtr<ffi::Session>,
+    raw: NonNull<audiocpp_session>,
     // Double-boxed so the raw pointer passed as `user_data` is a thin pointer
     // whose address stays stable if `Session` is moved.
     event_callback: Option<Box<BoxedEventCallback>>,
 }
 
+unsafe impl Send for Session {}
+
 impl Session {
-    pub(crate) fn from_raw(inner: UniquePtr<ffi::Session>) -> Self {
+    pub(crate) fn from_raw(raw: NonNull<audiocpp_session>) -> Self {
         Self {
-            inner,
+            raw,
             event_callback: None,
         }
     }
 
     /// Model family name of this session.
     pub fn family(&self) -> String {
-        ffi::audiocpp_session_family(self.inner.as_ref().unwrap())
+        cstr_to_string(unsafe { lib().audiocpp_session_family(self.raw.as_ptr()) })
     }
 
     /// Resolved backend and device metadata.
     pub fn backend(&self) -> Result<BackendInfo> {
-        let (mut backend, mut device_name, mut device_description) = Default::default();
+        let (mut backend, mut device_name, mut device_description) =
+            (ptr::null(), ptr::null(), ptr::null());
         let mut device = -1i32;
-        check(ffi::audiocpp_session_backend(
-            self.inner.as_ref().unwrap(),
-            &mut backend,
-            &mut device,
-            &mut device_name,
-            &mut device_description,
-        ))?;
+        check(unsafe {
+            lib().audiocpp_session_backend(
+                self.raw.as_ptr(),
+                &mut backend,
+                &mut device,
+                &mut device_name,
+                &mut device_description,
+            )
+        })?;
         Ok(BackendInfo {
-            backend,
+            backend: cstr_to_string(backend),
             device,
-            device_name,
-            device_description,
+            device_name: cstr_to_string(device_name),
+            device_description: cstr_to_string(device_description),
         })
     }
 
     /// Eagerly prepares backend graphs and buffers for `request`.
     pub fn prepare(&mut self, request: &Request) -> Result<()> {
-        check(ffi::audiocpp_session_prepare(
-            self.inner.pin_mut(),
-            request.as_ffi(),
-        ))
+        check(unsafe { lib().audiocpp_session_prepare(self.raw.as_ptr(), request.as_raw_ptr()) })
     }
 
     /// Executes an offline request and returns its owned [`AudioResult`].
     pub fn run(&mut self, request: &Request) -> Result<AudioResult> {
-        let mut status = Status::ErrRuntime;
-        let raw = ffi::audiocpp_session_run(self.inner.pin_mut(), request.as_ffi(), &mut status);
-        check(status)?;
-        assert!(!raw.is_null(), "audiocpp_session_run returned null on Ok");
-        Ok(AudioResult::from_raw(raw))
+        let mut raw = ptr::null_mut();
+        check(unsafe {
+            lib().audiocpp_session_run(self.raw.as_ptr(), request.as_raw_ptr(), &mut raw)
+        })?;
+        let raw = NonNull::new(raw).expect("audiocpp_session_run returned null on Ok");
+        Ok(AudioResult::from_owned(raw))
     }
 
     /// Whether this session supports native offline batch execution.
     pub fn supports_batch(&self) -> bool {
-        ffi::audiocpp_session_supports_batch(self.inner.as_ref().unwrap()) != 0
+        unsafe { lib().audiocpp_session_supports_batch(self.raw.as_ptr()) != 0 }
     }
 
     /// Executes a native offline batch of requests.
     pub fn run_batch(&mut self, requests: &[&Request]) -> Result<Vec<AudioResult>> {
-        let ptrs: Vec<*const ffi::Request> = requests.iter().map(|r| r.as_raw_ptr()).collect();
-        let mut status = Status::ErrRuntime;
-        let mut list =
-            unsafe { ffi::audiocpp_session_run_batch(self.inner.pin_mut(), &ptrs, &mut status) };
-        check(status)?;
-        assert!(
-            !list.is_null(),
-            "audiocpp_session_run_batch returned null on Ok"
-        );
-        let len = ffi::audiocpp_result_list_len(list.as_ref().unwrap());
-        Ok((0..len)
-            .map(|i| {
-                let item = ffi::audiocpp_result_list_take(list.pin_mut(), i);
-                assert!(!item.is_null(), "batch result slot {i} was null");
-                AudioResult::from_raw(item)
+        let ptrs: Vec<*const audiocpp_request> = requests.iter().map(|r| r.as_raw_ptr()).collect();
+        let mut out: Vec<*mut audiocpp_result> = vec![ptr::null_mut(); ptrs.len()];
+
+        check(unsafe {
+            lib().audiocpp_session_run_batch(
+                self.raw.as_ptr(),
+                slice_ptr(&ptrs),
+                ptrs.len(),
+                slice_mut_ptr(&mut out),
+            )
+        })?;
+        Ok(out
+            .into_iter()
+            .enumerate()
+            .map(|(i, slot)| {
+                let raw =
+                    NonNull::new(slot).unwrap_or_else(|| panic!("batch result slot {i} was null"));
+                AudioResult::from_owned(raw)
             })
             .collect())
     }
@@ -102,51 +111,54 @@ impl Session {
     where
         F: FnMut(usize, &AudioResult),
     {
-        extern "C" fn trampoline<F: FnMut(usize, &AudioResult)>(
+        unsafe extern "C" fn trampoline<F: FnMut(usize, &AudioResult)>(
             index: usize,
-            raw_result: usize,
+            raw_result: *const audiocpp_result,
             user_data: *mut c_void,
         ) {
-            if user_data.is_null() || raw_result == 0 {
+            let Some(raw) = NonNull::new(raw_result as *mut audiocpp_result) else {
+                return;
+            };
+            if user_data.is_null() {
                 return;
             }
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 let cb = unsafe { &mut *(user_data as *mut F) };
-                let raw = unsafe { ffi::audiocpp_result_from_raw_borrowed(raw_result) };
-                if !raw.is_null() {
-                    let result = AudioResult::from_raw(raw);
-                    cb(index, &result);
-                }
+                let result = unsafe { AudioResult::from_borrowed(raw) };
+                cb(index, &result);
             }));
         }
 
-        let ptrs: Vec<*const ffi::Request> = requests.iter().map(|r| r.as_raw_ptr()).collect();
+        let ptrs: Vec<*const audiocpp_request> = requests.iter().map(|r| r.as_raw_ptr()).collect();
         check(unsafe {
-            ffi::audiocpp_session_run_batch_callback(
-                self.inner.pin_mut(),
-                &ptrs,
-                trampoline::<F> as *const () as usize,
-                (&mut callback as *mut F) as *mut u8,
+            lib().audiocpp_session_run_batch_callback(
+                self.raw.as_ptr(),
+                slice_ptr(&ptrs),
+                ptrs.len(),
+                Some(trampoline::<F>),
+                (&mut callback as *mut F) as *mut c_void,
             )
         })
     }
 
     /// Queries the streaming input/output policy and preferred chunk size.
     pub fn stream_policy(&self) -> Result<StreamPolicy> {
-        let mut input = StreamInputKind::None;
-        let mut output = StreamOutputKind::FinalResult;
+        let mut input = audiocpp_stream_input_kind::AUDIOCPP_STREAM_INPUT_NONE;
+        let mut output = audiocpp_stream_output_kind::AUDIOCPP_STREAM_OUTPUT_FINAL_RESULT;
         let mut preferred_chunk_samples = 0i64;
         let mut preferred_chunk_seconds = 0.0f64;
-        check(ffi::audiocpp_stream_policy(
-            self.inner.as_ref().unwrap(),
-            &mut input,
-            &mut output,
-            &mut preferred_chunk_samples,
-            &mut preferred_chunk_seconds,
-        ))?;
+        check(unsafe {
+            lib().audiocpp_stream_policy(
+                self.raw.as_ptr(),
+                &mut input,
+                &mut output,
+                &mut preferred_chunk_samples,
+                &mut preferred_chunk_seconds,
+            )
+        })?;
         Ok(StreamPolicy {
-            input,
-            output,
+            input: StreamInputKind::from(input),
+            output: StreamOutputKind::from(output),
             preferred_chunk_samples,
             preferred_chunk_seconds,
         })
@@ -158,11 +170,11 @@ impl Session {
         F: Fn(&Event) + Send + 'static,
     {
         let mut boxed: Box<BoxedEventCallback> = Box::new(Box::new(callback));
-        let user_data = (&mut *boxed as *mut BoxedEventCallback) as *mut u8;
+        let user_data = (&mut *boxed as *mut BoxedEventCallback) as *mut c_void;
         check(unsafe {
-            ffi::audiocpp_stream_set_event_callback(
-                self.inner.pin_mut(),
-                stream_event_trampoline as *const () as usize,
+            lib().audiocpp_stream_set_event_callback(
+                self.raw.as_ptr(),
+                Some(stream_event_trampoline),
                 user_data,
             )
         })?;
@@ -174,7 +186,7 @@ impl Session {
     /// Clears any registered push streaming event callback.
     pub fn clear_event_callback(&mut self) -> Result<()> {
         check(unsafe {
-            ffi::audiocpp_stream_set_event_callback(self.inner.pin_mut(), 0, ptr::null_mut())
+            lib().audiocpp_stream_set_event_callback(self.raw.as_ptr(), None, ptr::null_mut())
         })?;
         self.event_callback = None;
         Ok(())
@@ -183,7 +195,7 @@ impl Session {
     /// Starts (or restarts) a streaming run, optionally seeded with `request`.
     pub fn stream_start(&mut self, request: Option<&Request>) -> Result<()> {
         let req_ptr = request.map_or(ptr::null(), Request::as_raw_ptr);
-        check(unsafe { ffi::audiocpp_stream_start(self.inner.pin_mut(), req_ptr) })
+        check(unsafe { lib().audiocpp_stream_start(self.raw.as_ptr(), req_ptr) })
     }
 
     /// Pushes one interleaved float PCM chunk into the stream.
@@ -198,56 +210,58 @@ impl Session {
         want_event: bool,
     ) -> Result<Option<Event>> {
         let frames = validate_pcm_frames(samples, channels)?;
-        let mut status = Status::ErrRuntime;
-        let raw = unsafe {
-            ffi::audiocpp_stream_push(
-                self.inner.pin_mut(),
-                samples,
+        let mut raw_event = ptr::null_mut();
+        let out_ptr = if want_event {
+            &mut raw_event as *mut *mut audiocpp_event
+        } else {
+            ptr::null_mut()
+        };
+        check(unsafe {
+            lib().audiocpp_stream_push(
+                self.raw.as_ptr(),
+                slice_ptr(samples),
                 frames,
                 sample_rate,
                 channels,
                 start_sample,
-                want_event,
-                &mut status,
+                out_ptr,
             )
-        };
-        check(status)?;
-        Ok((!raw.is_null()).then(|| Event::from_raw(raw)))
+        })?;
+        Ok(NonNull::new(raw_event).map(Event::from_owned))
     }
 
     /// Drains the next queued streaming event, returning `Ok(None)` when the queue is empty.
     pub fn stream_next_event(&mut self) -> Result<Option<Event>> {
-        let mut status = Status::ErrRuntime;
-        let raw = ffi::audiocpp_stream_next_event(self.inner.pin_mut(), &mut status);
-        check(status)?;
-        Ok((!raw.is_null()).then(|| Event::from_raw(raw)))
+        let mut raw = ptr::null_mut();
+        check(unsafe { lib().audiocpp_stream_next_event(self.raw.as_ptr(), &mut raw) })?;
+        Ok(NonNull::new(raw).map(Event::from_owned))
     }
 
     /// Finishes the active stream and returns its final [`AudioResult`], if any.
     pub fn stream_finish(&mut self) -> Result<Option<AudioResult>> {
-        let mut status = Status::ErrRuntime;
-        let raw = ffi::audiocpp_stream_finish(self.inner.pin_mut(), &mut status);
-        check(status)?;
-        Ok((!raw.is_null()).then(|| AudioResult::from_raw(raw)))
+        let mut raw = ptr::null_mut();
+        check(unsafe { lib().audiocpp_stream_finish(self.raw.as_ptr(), &mut raw) })?;
+        Ok(NonNull::new(raw).map(AudioResult::from_owned))
     }
 
     /// Resets stream state for reuse.
     pub fn stream_reset(&mut self) -> Result<()> {
-        check(ffi::audiocpp_stream_reset(self.inner.pin_mut()))
+        check(unsafe { lib().audiocpp_stream_reset(self.raw.as_ptr()) })
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if self.event_callback.is_some() && !self.inner.is_null() {
+        if self.event_callback.is_some() {
             unsafe {
-                let _ = ffi::audiocpp_stream_set_event_callback(
-                    self.inner.pin_mut(),
-                    0,
+                let _ = lib().audiocpp_stream_set_event_callback(
+                    self.raw.as_ptr(),
+                    None,
                     ptr::null_mut(),
                 );
             }
         }
+        unsafe { lib().audiocpp_session_free(self.raw.as_ptr()) };
     }
 }
 
@@ -259,16 +273,19 @@ impl fmt::Debug for Session {
     }
 }
 
-extern "C" fn stream_event_trampoline(raw_event: usize, user_data: *mut c_void) {
-    if user_data.is_null() || raw_event == 0 {
+unsafe extern "C" fn stream_event_trampoline(
+    raw_event: *const audiocpp_event,
+    user_data: *mut c_void,
+) {
+    let Some(raw) = NonNull::new(raw_event as *mut audiocpp_event) else {
+        return;
+    };
+    if user_data.is_null() {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let cb = unsafe { &*(user_data as *const BoxedEventCallback) };
-        let raw = unsafe { ffi::audiocpp_event_from_raw_borrowed(raw_event) };
-        if !raw.is_null() {
-            let event = Event::from_raw(raw);
-            cb(&event);
-        }
+        let event = unsafe { Event::from_borrowed(raw) };
+        cb(&event);
     }));
 }

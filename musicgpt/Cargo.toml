@@ -15,6 +15,11 @@ path = "src/main.rs"
 name = "integration"
 path = "tests/main.rs"
 
+[features]
+default = []
+cuda = ["audiocpp/cuda"]
+vulkan = ["audiocpp/vulkan"]
+
 [dependencies]
 audiocpp = { version = "0.1.0", path = "../audiocpp" }
 axum = "0.8"

@@ -108,7 +108,7 @@ struct LoadedSlot {
 }
 
 pub(super) struct Worker {
-    registry: Registry,
+    registry: Option<Registry>,
     manager: ModelManager,
     max_loaded_models: usize,
     threads: i32,
@@ -121,7 +121,7 @@ impl Worker {
         max_loaded_models: usize,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
-            registry: Registry::new()?,
+            registry: None,
             manager: ModelManager::in_home(home_dir)?,
             max_loaded_models: max_loaded_models.max(1),
             threads: default_threads(),
@@ -380,7 +380,11 @@ impl Worker {
 
         sender.log(&format!("Loading {}...", model_id));
         let t0 = Instant::now();
-        let model = self.registry.load_model(
+        let registry = match self.registry.as_mut() {
+            Some(reg) => reg,
+            None => self.registry.insert(Registry::new()?),
+        };
+        let model = registry.load_model(
             &model_path,
             Some(&ModelConfig::with_family(model_id.spec().audiocpp_family)),
             None,
@@ -611,7 +615,6 @@ fn execute_stream(
                 session.stream_finish()?
             }
         }
-        _ => None,
     };
 
     if state.frames == 0 && !state.closed {

@@ -1,18 +1,20 @@
 use std::fmt;
 use std::path::Path;
-use std::ptr;
+use std::ptr::{self, NonNull};
 
-use audiocpp_sys::ffi;
-use cxx::UniquePtr;
+use audiocpp_sys::audiocpp_registry;
 
-use crate::error::{check, opt_str, Error, Result, Status};
+use crate::error::{check, cstr_to_string, opt_cstr_ptr, opt_cstring, to_cstring, Error, Result};
 use crate::model::Model;
 use crate::options::{ModelConfig, Options};
+use crate::{lib, try_lib};
 
 /// Registry of compiled-in `audio.cpp` model families.
 pub struct Registry {
-    inner: UniquePtr<ffi::Registry>,
+    raw: NonNull<audiocpp_registry>,
 }
+
+unsafe impl Send for Registry {}
 
 impl Registry {
     /// Creates a registry with default built-in configuration.
@@ -30,29 +32,28 @@ impl Registry {
     }
 
     fn create_inner(config_path: Option<&str>) -> Result<Self> {
-        let mut status = Status::ErrRuntime;
-        let inner = ffi::audiocpp_registry_create(&opt_str(config_path), &mut status);
-        check(status)?;
-        assert!(
-            !inner.is_null(),
-            "audiocpp_registry_create returned null on Ok"
-        );
-        Ok(Self { inner })
+        let api = try_lib()?;
+        let cfg_c = opt_cstring(config_path)?;
+        let cfg_ptr = opt_cstr_ptr(&cfg_c);
+        let mut raw = ptr::null_mut();
+        check(unsafe { api.audiocpp_registry_create(cfg_ptr, &mut raw) })?;
+        let raw = NonNull::new(raw).expect("audiocpp_registry_create returned null on Ok");
+        Ok(Self { raw })
     }
 
     /// Number of registered model families.
     pub fn family_count(&self) -> usize {
-        ffi::audiocpp_registry_family_count(self.inner.as_ref().unwrap())
+        unsafe { lib().audiocpp_registry_family_count(self.raw.as_ptr()) }
     }
 
     /// Names of all registered model families.
     pub fn families(&self) -> Result<Vec<String>> {
-        let reg = self.inner.as_ref().unwrap();
+        let api = lib();
         (0..self.family_count())
             .map(|i| {
-                let mut name = String::new();
-                check(ffi::audiocpp_registry_family(reg, i, &mut name))?;
-                Ok(name)
+                let mut ptr = ptr::null();
+                check(unsafe { api.audiocpp_registry_family(self.raw.as_ptr(), i, &mut ptr) })?;
+                Ok(cstr_to_string(ptr))
             })
             .collect()
     }
@@ -68,25 +69,29 @@ impl Registry {
             .as_ref()
             .to_str()
             .ok_or_else(|| Error::invalid_argument("model_path is not valid UTF-8"))?;
-        let ffi_cfg = config.map(ModelConfig::to_ffi);
-        let cfg_ptr = ffi_cfg
-            .as_ref()
-            .map_or(ptr::null(), |c| c as *const ffi::ModelConfig);
+        let path_c = to_cstring(path_str)?;
+        let ffi_cfg = config.map(ModelConfig::to_ffi).transpose()?;
+        let cfg_ptr = ffi_cfg.as_ref().map_or(ptr::null(), |c| &c.raw);
         let opts_ptr = options.map_or(ptr::null(), Options::as_raw_ptr);
 
-        let mut status = Status::ErrRuntime;
-        let inner = unsafe {
-            ffi::audiocpp_model_load(
-                self.inner.pin_mut(),
-                path_str,
+        let mut raw = ptr::null_mut();
+        check(unsafe {
+            lib().audiocpp_model_load(
+                self.raw.as_ptr(),
+                path_c.as_ptr(),
                 cfg_ptr,
                 opts_ptr,
-                &mut status,
+                &mut raw,
             )
-        };
-        check(status)?;
-        assert!(!inner.is_null(), "audiocpp_model_load returned null on Ok");
-        Ok(Model::from_raw(inner))
+        })?;
+        let raw = NonNull::new(raw).expect("audiocpp_model_load returned null on Ok");
+        Ok(Model::from_raw(raw))
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        unsafe { lib().audiocpp_registry_free(self.raw.as_ptr()) };
     }
 }
 

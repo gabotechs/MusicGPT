@@ -3,7 +3,10 @@ mod tests {
     use insta::assert_snapshot;
     use tempfile::TempDir;
 
-    use crate::common::{run_cli, snapshot_settings};
+    use crate::common::{
+        assert_non_silent_wav, lock_inference, run_cli, snapshot_settings, strip_download_stage,
+        ModelHome, TestDaemon,
+    };
 
     #[test]
     fn rejects_missing_prompt() {
@@ -41,5 +44,160 @@ mod tests {
             extract_err,
             @"'sam-audio-small' is an audio extraction model; use `musicgpt extract <audio> <prompt> --model sam-audio-small`"
         );
+    }
+
+    #[test]
+    fn generates_offline_audio_caches_model_and_unloads() {
+        let _inference = lock_inference();
+        let home = ModelHome::new();
+        let _guard = snapshot_settings(home.path()).bind_to_scope();
+        let (daemon, _) = TestDaemon::start(home.path(), &["--keep-alive", "0"]);
+
+        let out_first = home.path().join("first.wav");
+        let first = strip_download_stage(
+            run_cli(
+                home.path(),
+                &[
+                    "warm piano chord",
+                    "--model",
+                    "stable-audio-3-small",
+                    "--secs",
+                    "1",
+                    "--seed",
+                    "42",
+                    "--backend",
+                    "cpu",
+                    "-o",
+                    out_first.to_str().unwrap(),
+                ],
+            )
+            .unwrap(),
+        );
+        assert_snapshot!(first, @"
+        outcome:
+          generate
+            model: stable-audio-3-small
+            output: <HOME>/first.wav
+            audio: 44100 frames (44100 Hz, 2 ch, 1 chunks)
+            daemon: connected
+        stages:
+          - daemon.connect (<DURATION>) [http://127.0.0.1:<PORT>]
+          - model.load (<DURATION>) [stable-audio-3-small]
+          - session.init (<DURATION>) [cpu/offline]
+          - inference (<DURATION>) [gen/offline]
+          - output.write (<DURATION>) [<HOME>/first.wav]
+        total: <DURATION>
+        ");
+        assert_non_silent_wav(&out_first, 44_100, 2, 44_100);
+
+        let out_second = home.path().join("second.wav");
+        let second = run_cli(
+            home.path(),
+            &[
+                "soft acoustic guitar",
+                "--model",
+                "stable-audio-3-small",
+                "--secs",
+                "1",
+                "--seed",
+                "7",
+                "--backend",
+                "cpu",
+                "-o",
+                out_second.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        assert_snapshot!(second, @"
+        outcome:
+          generate
+            model: stable-audio-3-small
+            output: <HOME>/second.wav
+            audio: 44100 frames (44100 Hz, 2 ch, 1 chunks)
+            daemon: connected
+        stages:
+          - daemon.connect (<DURATION>) [http://127.0.0.1:<PORT>]
+          - model.load (<DURATION>) [cache hit]
+          - session.init (<DURATION>) [cache hit]
+          - inference (<DURATION>) [gen/offline]
+          - output.write (<DURATION>) [<HOME>/second.wav]
+        total: <DURATION>
+        ");
+        assert_non_silent_wav(&out_second, 44_100, 2, 44_100);
+
+        let status = run_cli(home.path(), &["daemon", "status"]).unwrap();
+        assert_snapshot!(status, @"
+        outcome:
+          daemon.status
+            running: true
+            pid: <PID>
+            addr: 127.0.0.1:<PORT>
+            slots: 1/1
+            keep_alive: forever
+            loaded:
+              - stable-audio-3-small (1 session, idle <IDLE>)
+        stages:
+          - daemon.status (<DURATION>) [127.0.0.1:<PORT>]
+        total: <DURATION>
+        ");
+
+        let unloaded = run_cli(home.path(), &["daemon", "unload"]).unwrap();
+        assert_snapshot!(unloaded, @"
+        outcome:
+          daemon.unloaded
+            count: 1
+        stages:
+          - daemon.unload (<DURATION>)
+        total: <DURATION>
+        ");
+
+        daemon.stop();
+    }
+
+    #[test]
+    fn generates_streaming_audio_with_magenta_rt2_small() {
+        let _inference = lock_inference();
+        let home = ModelHome::new();
+        let _guard = snapshot_settings(home.path()).bind_to_scope();
+        let (daemon, _) = TestDaemon::start(home.path(), &["--keep-alive", "0"]);
+
+        let out = home.path().join("streamed.wav");
+        let report = strip_download_stage(
+            run_cli(
+                home.path(),
+                &[
+                    "funky bass groove",
+                    "--model",
+                    "magenta-rt2-small",
+                    "--secs",
+                    "2",
+                    "--seed",
+                    "42",
+                    "--backend",
+                    "cpu",
+                    "-o",
+                    out.to_str().unwrap(),
+                ],
+            )
+            .unwrap(),
+        );
+        assert_snapshot!(report, @"
+        outcome:
+          generate
+            model: magenta-rt2-small
+            output: <HOME>/streamed.wav
+            audio: 96000 frames (48000 Hz, 2 ch, 13 chunks)
+            daemon: connected
+        stages:
+          - daemon.connect (<DURATION>) [http://127.0.0.1:<PORT>]
+          - model.load (<DURATION>) [magenta-rt2-small]
+          - session.init (<DURATION>) [cpu/streaming]
+          - inference (<DURATION>) [gen/streaming]
+          - output.write (<DURATION>) [<HOME>/streamed.wav]
+        total: <DURATION>
+        ");
+        assert_non_silent_wav(&out, 48_000, 2, 96_000);
+
+        daemon.stop();
     }
 }
