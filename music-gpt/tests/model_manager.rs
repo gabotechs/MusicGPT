@@ -24,12 +24,12 @@ mod tests {
     }
 
     #[test]
-    fn default_manager_uses_os_music_gpt_models_directory() {
+    fn default_manager_uses_home_musicgpt_models_directory() {
         let manager = ModelManager::new().unwrap();
         let dir = manager.models_dir();
 
         assert_eq!(dir.file_name().and_then(|s| s.to_str()), Some("models"));
-        assert!(dir.to_string_lossy().contains("music-gpt"));
+        assert!(dir.to_string_lossy().contains(".musicgpt"));
     }
 
     #[test]

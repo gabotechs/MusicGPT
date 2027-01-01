@@ -1,7 +1,7 @@
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::model_manager::ModelId;
 
@@ -45,16 +45,42 @@ pub enum AudioInput {
     File(PathBuf),
 }
 
+/// Top-level subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum Command {
+    /// List available models or configure the default model.
+    Models {
+        #[command(subcommand)]
+        action: Option<ModelsAction>,
+    },
+}
+
+/// Subcommands under `musicgpt models`.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ModelsAction {
+    /// List all available models with descriptions, capabilities, and sample usage.
+    List,
+    /// Show, pick interactively, or set the default model in `~/.musicgpt/config.json`.
+    Default {
+        /// Model to set as default. Omit in an interactive terminal to open a picker.
+        #[arg(value_enum)]
+        model: Option<ModelId>,
+    },
+}
+
 /// Generate music locally from text and audio prompts using `audio.cpp`.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "musicgpt", version, about)]
+#[command(name = "musicgpt", version, about, args_conflicts_with_subcommands = true)]
 pub struct Args {
-    /// Text prompt describing the music to generate.
-    pub prompt: String,
+    #[command(subcommand)]
+    pub command: Option<Command>,
 
-    /// Model to use for generation.
-    #[arg(short, long, value_enum, default_value_t = ModelId::StableAudio3Small)]
-    pub model: ModelId,
+    /// Text prompt describing the music to generate.
+    pub prompt: Option<String>,
+
+    /// Model to use for generation (overrides default in `~/.musicgpt/config.json`).
+    #[arg(short, long, value_enum)]
+    pub model: Option<ModelId>,
 
     /// Duration of generated audio in seconds.
     #[arg(short, long, default_value_t = 10.0, value_parser = parse_positive_secs)]
@@ -146,8 +172,9 @@ mod tests {
     fn parses_minimal_prompt_with_defaults() {
         let args = Args::try_parse_from(["musicgpt", "lofi hip hop"]).unwrap();
 
-        assert_eq!(args.prompt, "lofi hip hop");
-        assert_eq!(args.model, ModelId::StableAudio3Small);
+        assert_eq!(args.command, None);
+        assert_eq!(args.prompt.as_deref(), Some("lofi hip hop"));
+        assert_eq!(args.model, None);
         assert_eq!(args.secs, 10.0);
         assert_eq!(args.strength, 0.5);
         assert_eq!(args.lyrics, None);
@@ -186,7 +213,7 @@ mod tests {
             ])
             .unwrap();
 
-            assert_eq!(args.model, id);
+            assert_eq!(args.model, Some(id));
             assert_eq!(args.secs, 45.5);
             assert_eq!(
                 args.audio_input(),
@@ -199,6 +226,39 @@ mod tests {
             assert!(args.low_mem);
             assert!(args.verbose);
         }
+    }
+
+    #[test]
+    fn parses_models_subcommands() {
+        let list_default = Args::try_parse_from(["musicgpt", "models"]).unwrap();
+        assert_eq!(list_default.command, Some(Command::Models { action: None }));
+
+        let list_explicit = Args::try_parse_from(["musicgpt", "models", "list"]).unwrap();
+        assert_eq!(
+            list_explicit.command,
+            Some(Command::Models {
+                action: Some(ModelsAction::List)
+            })
+        );
+
+        let pick = Args::try_parse_from(["musicgpt", "models", "default"]).unwrap();
+        assert_eq!(
+            pick.command,
+            Some(Command::Models {
+                action: Some(ModelsAction::Default { model: None })
+            })
+        );
+
+        let set =
+            Args::try_parse_from(["musicgpt", "models", "default", "magenta-rt2-base"]).unwrap();
+        assert_eq!(
+            set.command,
+            Some(Command::Models {
+                action: Some(ModelsAction::Default {
+                    model: Some(ModelId::MagentaRt2Base)
+                })
+            })
+        );
     }
 
     #[test]
@@ -229,8 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_prompt_and_invalid_numeric_flags() {
-        assert!(Args::try_parse_from(["musicgpt"]).is_err());
+    fn rejects_invalid_numeric_flags() {
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "0"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "-5"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "nan"]).is_err());

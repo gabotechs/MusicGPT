@@ -4,25 +4,33 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::ValueEnum;
-use directories::ProjectDirs;
 use hf_hub::progress::{DownloadEvent, Progress, ProgressEvent, ProgressHandler};
 use hf_hub::HFClientSync;
+use serde::{Deserialize, Serialize};
+
+use crate::config;
 
 /// Supported built-in music generation models.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum, Serialize, Deserialize)]
 pub enum ModelId {
     #[default]
     #[value(name = "stable-audio-3-small")]
+    #[serde(rename = "stable-audio-3-small")]
     StableAudio3Small,
     #[value(name = "stable-audio-3-medium")]
+    #[serde(rename = "stable-audio-3-medium")]
     StableAudio3Medium,
     #[value(name = "magenta-rt2-small")]
+    #[serde(rename = "magenta-rt2-small")]
     MagentaRt2Small,
     #[value(name = "magenta-rt2-base")]
+    #[serde(rename = "magenta-rt2-base")]
     MagentaRt2Base,
     #[value(name = "ace-music-v1-flash")]
+    #[serde(rename = "ace-music-v1-flash")]
     AceMusicV1Flash,
     #[value(name = "ace-step-1.5-turbo")]
+    #[serde(rename = "ace-step-1.5-turbo")]
     AceStep15Turbo,
 }
 
@@ -74,6 +82,9 @@ pub struct ModelSpec {
     pub id: ModelId,
     pub slug: &'static str,
     pub display_name: &'static str,
+    pub description: &'static str,
+    pub capabilities: &'static [&'static str],
+    pub example: &'static str,
     pub audiocpp_family: &'static str,
     pub hf_owner: &'static str,
     pub hf_repo: &'static str,
@@ -86,6 +97,9 @@ const STABLE_AUDIO_3_SMALL: ModelSpec = ModelSpec {
     id: ModelId::StableAudio3Small,
     slug: "stable-audio-3-small",
     display_name: "Stable Audio 3 Small Music (Q8_0)",
+    description: "Fast 8-step diffusion text-to-music and audio remixing (44.1 kHz stereo)",
+    capabilities: &["offline", "audio-prompt"],
+    example: "musicgpt \"warm lofi hip hop beat\" --secs 15 -o lofi.wav",
     audiocpp_family: "stable_audio",
     hf_owner: "audio-cpp",
     hf_repo: "audio.cpp-gguf",
@@ -98,6 +112,9 @@ const STABLE_AUDIO_3_MEDIUM: ModelSpec = ModelSpec {
     id: ModelId::StableAudio3Medium,
     slug: "stable-audio-3-medium",
     display_name: "Stable Audio 3 Medium (Q8_0)",
+    description: "Higher-fidelity Stable Audio 3 diffusion model for music and remixing",
+    capabilities: &["offline", "audio-prompt"],
+    example: "musicgpt \"wide cinematic ambient piano and strings\" --model stable-audio-3-medium --secs 30",
     audiocpp_family: "stable_audio",
     hf_owner: "audio-cpp",
     hf_repo: "audio.cpp-gguf",
@@ -110,6 +127,9 @@ const MAGENTA_RT2_SMALL: ModelSpec = ModelSpec {
     id: ModelId::MagentaRt2Small,
     slug: "magenta-rt2-small",
     display_name: "Magenta RealTime 2 Small (Q8_0)",
+    description: "Lightweight 230M model with sub-second live streaming (48 kHz stereo)",
+    capabilities: &["streaming", "audio-prompt"],
+    example: "musicgpt \"disco funk\" --model magenta-rt2-small --secs 20 | ffplay -autoexit -",
     audiocpp_family: "magenta_realtime_2",
     hf_owner: "audio-cpp",
     hf_repo: "Magenta-RealTime-2-GGUF",
@@ -122,6 +142,9 @@ const MAGENTA_RT2_BASE: ModelSpec = ModelSpec {
     id: ModelId::MagentaRt2Base,
     slug: "magenta-rt2-base",
     display_name: "Magenta RealTime 2 Base (Q8_0)",
+    description: "Larger 2.4B Magenta RealTime 2 with live streaming (48 kHz stereo)",
+    capabilities: &["streaming", "audio-prompt"],
+    example: "musicgpt \"electro techno tokyo\" --model magenta-rt2-base --secs 20 | ffplay -autoexit -",
     audiocpp_family: "magenta_realtime_2",
     hf_owner: "audio-cpp",
     hf_repo: "Magenta-RealTime-2-GGUF",
@@ -134,6 +157,9 @@ const ACE_MUSIC_V1_FLASH: ModelSpec = ModelSpec {
     id: ModelId::AceMusicV1Flash,
     slug: "ace-music-v1-flash",
     display_name: "ACE Music V1 Flash (Q4_0)",
+    description: "Full songs with singing vocals and streaming output",
+    capabilities: &["streaming", "lyrics"],
+    example: "musicgpt \"indie synth pop\" --model ace-music-v1-flash --lyrics \"[verse]\\nNeon lights\" --secs 20 --low-mem",
     audiocpp_family: "ace_music",
     hf_owner: "audio-cpp",
     hf_repo: "ACE-Music-V1-Flash-GGUF",
@@ -146,6 +172,9 @@ const ACE_STEP_15_TURBO: ModelSpec = ModelSpec {
     id: ModelId::AceStep15Turbo,
     slug: "ace-step-1.5-turbo",
     display_name: "ACE-Step 1.5 Turbo (Q8_0)",
+    description: "Multilingual full-song generation with vocals and audio cover mode",
+    capabilities: &["offline", "audio-prompt", "lyrics"],
+    example: "musicgpt \"acoustic folk ballad\" --model ace-step-1.5-turbo --lyrics \"Morning light\" --secs 30 --low-mem",
     audiocpp_family: "ace_step",
     hf_owner: "audio-cpp",
     hf_repo: "audio.cpp-gguf",
@@ -164,7 +193,7 @@ pub struct DownloadProgress {
 /// Errors produced by [`ModelManager`].
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("could not resolve OS application data directory")]
+    #[error("could not resolve musicgpt home directory")]
     NoDataDir,
     #[error("unknown model '{0}'")]
     UnknownModel(String),
@@ -185,13 +214,10 @@ pub struct ModelManager {
 }
 
 impl ModelManager {
-    /// Creates a manager rooted in the OS-dependent application data directory
-    /// (`~/Library/Application Support/music-gpt/models` on macOS,
-    /// `$XDG_DATA_HOME/music-gpt/models` on Linux,
-    /// `%APPDATA%/music-gpt/models` on Windows).
+    /// Creates a manager rooted in `<MUSICGPT_HOME>/models` (defaulting to `~/.musicgpt/models`).
     pub fn new() -> Result<Self, ModelError> {
-        let dirs = ProjectDirs::from("", "", "music-gpt").ok_or(ModelError::NoDataDir)?;
-        Self::with_dir(dirs.data_local_dir().join("models"))
+        let home = config::home_dir().map_err(|_| ModelError::NoDataDir)?;
+        Self::with_dir(home.join("models"))
     }
 
     /// Creates a manager storing models under `models_dir` using the default Hugging Face client.
