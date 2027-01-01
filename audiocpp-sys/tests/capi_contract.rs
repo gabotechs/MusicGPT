@@ -7,7 +7,7 @@ mod tests {
 
     use audiocpp_sys::{
         audiocpp_artifact_kind, audiocpp_log_level, audiocpp_status, AUDIOCPP_ABI_VERSION_MAJOR,
-        AUDIOCPP_ABI_VERSION_MINOR, AUDIOCPP_ABI_VERSION_PATCH,
+        AUDIOCPP_ABI_VERSION_MINOR,
     };
 
     use crate::fixtures::{api, create_registry, cstr, from_cstr, last_error, lock_runtime};
@@ -15,11 +15,12 @@ mod tests {
     #[test]
     fn abi_and_build_version_match_header() {
         let lib = api();
-        let expected = (AUDIOCPP_ABI_VERSION_MAJOR << 16)
-            | (AUDIOCPP_ABI_VERSION_MINOR << 8)
-            | AUDIOCPP_ABI_VERSION_PATCH;
+        // Per audiocpp.h: MAJOR must match exactly, MINOR is backwards-compatible (monotonic),
+        // and PATCH must not be gated on.
+        let abi = unsafe { lib.audiocpp_abi_version() };
 
-        assert_eq!(unsafe { lib.audiocpp_abi_version() }, expected);
+        assert_eq!(abi >> 16, AUDIOCPP_ABI_VERSION_MAJOR);
+        assert!((abi >> 8) & 0xff >= AUDIOCPP_ABI_VERSION_MINOR);
         assert!(!from_cstr(unsafe { lib.audiocpp_build_version() }).is_empty());
     }
 
