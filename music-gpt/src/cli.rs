@@ -1,11 +1,13 @@
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::model_manager::ModelId;
 
 const DEFAULT_OUTPUT: &str = "musicgpt-generated.wav";
+const DEFAULT_EXTRACT_OUTPUT: &str = "musicgpt-extracted.wav";
 const DEFAULT_ASK_QUESTION: &str =
     "Describe the instruments, genre, tempo, and mood of this music.";
 
@@ -48,15 +50,149 @@ pub enum AudioInput {
 }
 
 /// Top-level subcommands.
-#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Subcommand)]
 pub enum Command {
     /// Ask a question about a `.wav` file (or WAV bytes on stdin) and print the answer to stdout.
     Ask(AskArgs),
+    /// Extract or isolate a described sound/instrument from a `.wav` file (or stdin).
+    Extract(ExtractArgs),
     /// List available models or configure default models.
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
     },
+}
+
+/// Positive (`+`) or negative (`-`) temporal anchor span in seconds for SAM Audio.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeAnchor {
+    pub positive: bool,
+    pub start: f32,
+    pub end: f32,
+}
+
+impl TimeAnchor {
+    /// Serializes anchors to the JSON array expected by `sam_audio` (`[["+",0.5,2.0], ...]`).
+    pub fn to_json(anchors: &[Self]) -> String {
+        let items: Vec<serde_json::Value> = anchors
+            .iter()
+            .map(|a| {
+                let sign = if a.positive { "+" } else { "-" };
+                serde_json::json!([sign, a.start, a.end])
+            })
+            .collect();
+        serde_json::Value::Array(items).to_string()
+    }
+}
+
+impl FromStr for TimeAnchor {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (positive, rest) = if let Some(r) = s.strip_prefix('+') {
+            (true, r)
+        } else if let Some(r) = s.strip_prefix('-') {
+            (false, r)
+        } else {
+            (true, s)
+        };
+        let (start_s, end_s) = rest
+            .split_once("..")
+            .ok_or_else(|| format!("invalid anchor '{s}'; expected [+|-]START..END (e.g. +0.5..2.0)"))?;
+        let start: f32 = start_s
+            .parse()
+            .map_err(|_| format!("invalid anchor start '{start_s}'"))?;
+        let end: f32 = end_s
+            .parse()
+            .map_err(|_| format!("invalid anchor end '{end_s}'"))?;
+        if !start.is_finite() || !end.is_finite() || start < 0.0 || start >= end {
+            return Err(format!(
+                "invalid anchor '{s}'; requires 0 <= start < end"
+            ));
+        }
+        Ok(Self {
+            positive,
+            start,
+            end,
+        })
+    }
+}
+
+/// Arguments for `musicgpt extract`.
+#[derive(Debug, Clone, PartialEq, clap::Args)]
+pub struct ExtractArgs {
+    /// Input `.wav` file path, or `-` to read WAV bytes from stdin.
+    pub audio: PathBuf,
+
+    /// Text description of the sound or instrument to extract (e.g. "drums", "synth lead").
+    pub prompt: String,
+
+    /// Extraction model to use (overrides `default_extract_model` in `~/.musicgpt/config.json`).
+    #[arg(short, long, value_enum)]
+    pub model: Option<ModelId>,
+
+    /// Output `.wav` path, or `-` to write WAV bytes to stdout.
+    /// Defaults to stdout when piped, otherwise `musicgpt-extracted.wav`.
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+
+    /// Optional `.wav` path to also save the residual (everything except the extracted sound).
+    #[arg(long)]
+    pub residual: Option<PathBuf>,
+
+    /// Optional start time in seconds to slice from the input audio before extracting.
+    #[arg(long, value_parser = parse_non_negative_secs)]
+    pub start: Option<f32>,
+
+    /// Optional end time in seconds to slice from the input audio before extracting.
+    #[arg(long, value_parser = parse_positive_secs)]
+    pub end: Option<f32>,
+
+    /// Temporal anchor span (`[+|-]START..END` in seconds, relative to the audio sent to the model).
+    /// Repeatable; `+` marks where the target is present, `-` marks sounds to exclude.
+    #[arg(long = "anchor", value_name = "SPAN", allow_hyphen_values = true)]
+    pub anchors: Vec<TimeAnchor>,
+
+    /// Diffusion solver steps (defaults to the model's built-in setting, 16 for SAM Audio).
+    #[arg(long, value_parser = parse_positive_steps)]
+    pub steps: Option<u32>,
+
+    /// Optional random seed for reproducible output.
+    #[arg(long)]
+    pub seed: Option<u32>,
+
+    /// Inference compute backend.
+    #[arg(long, value_enum, default_value_t = Backend::Best)]
+    pub backend: Backend,
+
+    /// Enable bounded-memory tiled execution for longer recordings.
+    #[arg(long)]
+    pub low_mem: bool,
+
+    /// Print `audio.cpp` runtime logs to stderr.
+    #[arg(short, long)]
+    pub verbose: bool,
+}
+
+impl ExtractArgs {
+    /// Resolves the `audio` input into stdin or a file path.
+    pub fn audio_input(&self) -> AudioInput {
+        resolve_audio_input(&self.audio)
+    }
+
+    /// Resolves where to write the extracted WAV using the current process's stdout TTY state.
+    pub fn output_target(&self) -> OutputTarget {
+        self.resolve_output_target(std::io::stdout().is_terminal())
+    }
+
+    /// Resolves the output destination given whether stdout is attached to a terminal.
+    pub fn resolve_output_target(&self, stdout_is_tty: bool) -> OutputTarget {
+        resolve_output_target(
+            self.output.as_deref(),
+            stdout_is_tty,
+            DEFAULT_EXTRACT_OUTPUT,
+        )
+    }
 }
 
 /// Arguments for `musicgpt ask`.
@@ -170,17 +306,25 @@ impl Args {
 
     /// Resolves the output destination given whether stdout is attached to a terminal.
     pub fn resolve_output_target(&self, stdout_is_tty: bool) -> OutputTarget {
-        match self.output.as_deref() {
-            Some(p) if p == Path::new("-") => OutputTarget::Stdout,
-            Some(p) => OutputTarget::File(p.to_path_buf()),
-            None if !stdout_is_tty => OutputTarget::Stdout,
-            None => OutputTarget::File(PathBuf::from(DEFAULT_OUTPUT)),
-        }
+        resolve_output_target(self.output.as_deref(), stdout_is_tty, DEFAULT_OUTPUT)
     }
 
     /// Resolves the optional `--audio` input into stdin or a file path.
     pub fn audio_input(&self) -> Option<AudioInput> {
         self.audio.as_deref().map(resolve_audio_input)
+    }
+}
+
+fn resolve_output_target(
+    output: Option<&Path>,
+    stdout_is_tty: bool,
+    default_filename: &str,
+) -> OutputTarget {
+    match output {
+        Some(p) if p == Path::new("-") => OutputTarget::Stdout,
+        Some(p) => OutputTarget::File(p.to_path_buf()),
+        None if !stdout_is_tty => OutputTarget::Stdout,
+        None => OutputTarget::File(PathBuf::from(default_filename)),
     }
 }
 
@@ -192,10 +336,26 @@ fn resolve_audio_input(path: &Path) -> AudioInput {
     }
 }
 
+fn parse_non_negative_secs(s: &str) -> Result<f32, String> {
+    let v: f32 = s.parse().map_err(|_| format!("invalid time '{s}'"))?;
+    if !v.is_finite() || v < 0.0 {
+        return Err("time must be 0 or greater".to_string());
+    }
+    Ok(v)
+}
+
 fn parse_positive_secs(s: &str) -> Result<f32, String> {
     let v: f32 = s.parse().map_err(|_| format!("invalid duration '{s}'"))?;
     if !v.is_finite() || v <= 0.0 {
         return Err("duration must be greater than 0".to_string());
+    }
+    Ok(v)
+}
+
+fn parse_positive_steps(s: &str) -> Result<u32, String> {
+    let v: u32 = s.parse().map_err(|_| format!("invalid steps '{s}'"))?;
+    if v == 0 {
+        return Err("steps must be greater than 0".to_string());
     }
     Ok(v)
 }
@@ -372,11 +532,97 @@ mod tests {
     }
 
     #[test]
+    fn parses_extract_subcommand_and_anchors() {
+        let minimal = Args::try_parse_from(["musicgpt", "extract", "song.wav", "drums"]).unwrap();
+        let Some(Command::Extract(ex)) = minimal.command else {
+            panic!("expected Extract subcommand");
+        };
+        assert_eq!(ex.audio_input(), AudioInput::File(PathBuf::from("song.wav")));
+        assert_eq!(ex.prompt, "drums");
+        assert_eq!(ex.model, None);
+        assert_eq!(
+            ex.resolve_output_target(true),
+            OutputTarget::File(PathBuf::from("musicgpt-extracted.wav"))
+        );
+        assert_eq!(ex.resolve_output_target(false), OutputTarget::Stdout);
+
+        let full = Args::try_parse_from([
+            "musicgpt",
+            "extract",
+            "-",
+            "synth lead",
+            "--model",
+            "sam-audio-base",
+            "-o",
+            "synth.wav",
+            "--residual",
+            "rest.wav",
+            "--start",
+            "12.5",
+            "--end",
+            "20.0",
+            "--anchor",
+            "+0.5..2.0",
+            "--anchor",
+            "-3.0..4.5",
+            "--steps",
+            "24",
+            "--seed",
+            "9",
+            "--backend",
+            "metal",
+            "--low-mem",
+            "-v",
+        ])
+        .unwrap();
+        let Some(Command::Extract(ex)) = full.command else {
+            panic!("expected Extract subcommand");
+        };
+        assert_eq!(ex.audio_input(), AudioInput::Stdin);
+        assert_eq!(ex.prompt, "synth lead");
+        assert_eq!(ex.model, Some(ModelId::SamAudioBase));
+        assert_eq!(
+            ex.resolve_output_target(false),
+            OutputTarget::File(PathBuf::from("synth.wav"))
+        );
+        assert_eq!(ex.residual, Some(PathBuf::from("rest.wav")));
+        assert_eq!(ex.start, Some(12.5));
+        assert_eq!(ex.end, Some(20.0));
+        assert_eq!(
+            ex.anchors,
+            vec![
+                TimeAnchor {
+                    positive: true,
+                    start: 0.5,
+                    end: 2.0,
+                },
+                TimeAnchor {
+                    positive: false,
+                    start: 3.0,
+                    end: 4.5,
+                },
+            ]
+        );
+        assert_eq!(
+            TimeAnchor::to_json(&ex.anchors),
+            r#"[["+",0.5,2.0],["-",3.0,4.5]]"#
+        );
+        assert_eq!(ex.steps, Some(24));
+        assert_eq!(ex.seed, Some(9));
+        assert_eq!(ex.backend, Backend::Metal);
+        assert!(ex.low_mem);
+        assert!(ex.verbose);
+    }
+
+    #[test]
     fn rejects_invalid_numeric_flags() {
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "0"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "-5"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--secs", "nan"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--strength", "-0.1"]).is_err());
         assert!(Args::try_parse_from(["musicgpt", "beat", "--strength", "1.1"]).is_err());
+        assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--steps", "0"]).is_err());
+        assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--anchor", "+2.0..1.0"]).is_err());
+        assert!(Args::try_parse_from(["musicgpt", "extract", "a.wav", "drums", "--anchor", "bad"]).is_err());
     }
 }

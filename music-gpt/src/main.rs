@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audiocpp::{
-    Event, Model, ModelConfig, Registry, Request, Session, Status, StreamInputKind,
-    StreamOutputKind,
+    AudioResult, AudioView, Event, Model, ModelConfig, Registry, Request, Session, Status,
+    StreamInputKind, StreamOutputKind,
 };
 use clap::Parser;
 use dialoguer::Select;
-use music_gpt::cli::{Args, AskArgs, AudioInput, Command, ModelsAction, OutputTarget};
+use music_gpt::cli::{
+    Args, AskArgs, AudioInput, Command, ExtractArgs, ModelsAction, OutputTarget, TimeAnchor,
+};
 use music_gpt::config::Config;
 use music_gpt::model_manager::{ModelId, ModelKind, ModelManager};
 use music_gpt::wav::{read_wav, write_wav, AudioBuffer, StreamingWavWriter, WavError};
@@ -32,20 +34,30 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     match &args.command {
         Some(Command::Models { action }) => return run_models(action.as_ref()),
         Some(Command::Ask(ask)) => return run_ask(ask),
+        Some(Command::Extract(extract)) => return run_extract(extract),
         None => {}
     }
 
     let prompt = args.prompt.as_deref().ok_or(
-        "a <PROMPT> or subcommand is required (try `musicgpt --help`, `musicgpt ask`, or `musicgpt models`)",
+        "a <PROMPT> or subcommand is required (try `musicgpt --help`, `musicgpt ask`, `musicgpt extract`, or `musicgpt models`)",
     )?;
 
     let config = Config::load()?;
     let model_id = config.effective_model(args.model);
-    if model_id.spec().kind != ModelKind::Generate {
-        return Err(format!(
-            "'{model_id}' is an audio Q&A model; use `musicgpt ask <audio> <question> --model {model_id}`"
-        )
-        .into());
+    match model_id.spec().kind {
+        ModelKind::Generate => {}
+        ModelKind::Ask => {
+            return Err(format!(
+                "'{model_id}' is an audio Q&A model; use `musicgpt ask <audio> <question> --model {model_id}`"
+            )
+            .into());
+        }
+        ModelKind::Extract => {
+            return Err(format!(
+                "'{model_id}' is an audio extraction model; use `musicgpt extract <audio> <prompt> --model {model_id}`"
+            )
+            .into());
+        }
     }
 
     configure_logging(args.verbose);
@@ -99,7 +111,7 @@ fn run_ask(ask: &AskArgs) -> Result<(), Box<dyn std::error::Error>> {
     let model_id = config.effective_ask_model(ask.model);
     if model_id.spec().kind != ModelKind::Ask {
         return Err(format!(
-            "'{model_id}' is a music generation model; use `audio-flamingo-next` or `music-flamingo-2601` with `musicgpt ask`"
+            "'{model_id}' is not an audio Q&A model; use `audio-flamingo-next` or `music-flamingo-2601` with `musicgpt ask`"
         )
         .into());
     }
@@ -140,11 +152,113 @@ fn run_ask(ask: &AskArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn run_extract(extract: &ExtractArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::load()?;
+    let model_id = config.effective_extract_model(extract.model);
+    if model_id.spec().kind != ModelKind::Extract {
+        return Err(format!(
+            "'{model_id}' is not an extraction model; use `sam-audio-small`, `sam-audio-base`, or `sam-audio-large` with `musicgpt extract`"
+        )
+        .into());
+    }
+
+    configure_logging(extract.verbose);
+    let manager = ModelManager::new()?;
+    let model_path = ensure_downloaded(&manager, model_id)?;
+    let mut buf = load_audio_input(extract.audio_input())?;
+    if extract.start.is_some() || extract.end.is_some() {
+        buf = buf.slice(extract.start, extract.end)?;
+    }
+
+    let threads = default_threads();
+    let mut registry = Registry::new()?;
+    let model = registry.load_model(
+        &model_path,
+        Some(&ModelConfig::with_family(model_id.spec().audiocpp_family)),
+        None,
+    )?;
+
+    let mut builder = model
+        .session("s2s", "offline")
+        .backend(extract.backend.as_str())
+        .threads(threads);
+    if extract.low_mem {
+        builder = builder.option("sam_audio.memory_bounded", "true");
+    }
+    let mut session = builder.build()?;
+
+    let mut req = Request::new();
+    req.set_audio(&buf.samples, buf.sample_rate as i32, buf.channels as i32)?
+        .set_text(&extract.prompt, None)?;
+    if let Some(steps) = extract.steps {
+        req.set_option("num_inference_steps", &steps.to_string())?;
+    }
+    if let Some(seed) = extract.seed {
+        req.set_option("seed", &seed.to_string())?;
+    }
+    if !extract.anchors.is_empty() {
+        req.set_option("anchors", &TimeAnchor::to_json(&extract.anchors))?;
+    }
+
+    let t0 = Instant::now();
+    let result = session.run(&req)?;
+    let target = match find_named_audio(&result, "target")? {
+        Some(audio) => audio,
+        None => result.audio()?,
+    };
+    eprintln!(
+        "Extracted {:.2}s ({} Hz, {} ch) in {:.2?}",
+        target.frames as f64 / target.sample_rate as f64,
+        target.sample_rate,
+        target.channels,
+        t0.elapsed()
+    );
+
+    write_output_target(extract.output_target(), target)?;
+
+    if let Some(residual_path) = &extract.residual {
+        let residual = find_named_audio(&result, "residual")?.ok_or(
+            "model did not return a residual audio stream",
+        )?;
+        write_wav(File::create(residual_path)?, residual)?;
+        eprintln!("Wrote residual {}", residual_path.display());
+    }
+    Ok(())
+}
+
+fn find_named_audio<'a>(
+    result: &'a AudioResult,
+    id: &str,
+) -> Result<Option<AudioView<'a>>, audiocpp::Error> {
+    for i in 0..result.named_audio_count() {
+        let named = result.named_audio(i)?;
+        if named.id == id {
+            return Ok(Some(named.audio));
+        }
+    }
+    Ok(None)
+}
+
+fn write_output_target(
+    target: OutputTarget,
+    audio: AudioView<'_>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match target {
+        OutputTarget::Stdout => write_wav(io::stdout().lock(), audio)?,
+        OutputTarget::File(path) => {
+            write_wav(File::create(&path)?, audio)?;
+            eprintln!("Wrote {}", path.display());
+        }
+    }
+    Ok(())
+}
+
 fn run_models(action: Option<&ModelsAction>) -> Result<(), Box<dyn std::error::Error>> {
     let mut config = Config::load()?;
     let manager = ModelManager::new()?;
     let default_gen = config.effective_model(None);
     let default_ask = config.effective_ask_model(None);
+    let default_extract = config.effective_extract_model(None);
 
     match action {
         None | Some(ModelsAction::List) => {
@@ -156,6 +270,11 @@ fn run_models(action: Option<&ModelsAction>) -> Result<(), Box<dyn std::error::E
             for (heading, kind, default_id) in [
                 ("Music generation:", ModelKind::Generate, default_gen),
                 ("Audio Q&A (`musicgpt ask`):", ModelKind::Ask, default_ask),
+                (
+                    "Audio extraction (`musicgpt extract`):",
+                    ModelKind::Extract,
+                    default_extract,
+                ),
             ] {
                 println!("{heading}");
                 for &id in ModelId::ALL.iter().filter(|id| id.spec().kind == kind) {
@@ -203,6 +322,7 @@ fn run_models(action: Option<&ModelsAction>) -> Result<(), Box<dyn std::error::E
                     let role = match s.kind {
                         ModelKind::Generate => "gen",
                         ModelKind::Ask => "ask",
+                        ModelKind::Extract => "extract",
                     };
                     format!(
                         "[{role}] {:<22} [{size_gb:.1} GB{installed}] — {}",
@@ -234,6 +354,10 @@ fn set_default_model(config: &mut Config, id: ModelId) -> Result<(), Box<dyn std
         ModelKind::Ask => {
             config.default_ask_model = Some(id);
             "Default ask model"
+        }
+        ModelKind::Extract => {
+            config.default_extract_model = Some(id);
+            "Default extract model"
         }
     };
     config.save()?;
@@ -343,14 +467,7 @@ fn run_offline(
         t0.elapsed()
     );
 
-    match args.output_target() {
-        OutputTarget::Stdout => write_wav(io::stdout().lock(), audio)?,
-        OutputTarget::File(path) => {
-            write_wav(File::create(&path)?, audio)?;
-            eprintln!("Wrote {}", path.display());
-        }
-    }
-    Ok(())
+    write_output_target(args.output_target(), audio)
 }
 
 fn run_streaming(

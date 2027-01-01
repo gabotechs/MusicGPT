@@ -37,6 +37,8 @@ pub struct Config {
     pub default_model: Option<ModelId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_ask_model: Option<ModelId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_extract_model: Option<ModelId>,
 }
 
 impl Config {
@@ -86,6 +88,13 @@ impl Config {
             .or(self.default_ask_model)
             .unwrap_or(ModelId::DEFAULT_ASK)
     }
+
+    /// Resolves the audio extraction model: CLI `--model` > `config.default_extract_model` > built-in default.
+    pub fn effective_extract_model(&self, cli_override: Option<ModelId>) -> ModelId {
+        cli_override
+            .or(self.default_extract_model)
+            .unwrap_or(ModelId::DEFAULT_EXTRACT)
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +111,7 @@ mod tests {
         assert_eq!(cfg, Config::default());
         assert_eq!(cfg.effective_model(None), ModelId::StableAudio3Small);
         assert_eq!(cfg.effective_ask_model(None), ModelId::AudioFlamingoNext);
+        assert_eq!(cfg.effective_extract_model(None), ModelId::SamAudioSmall);
     }
 
     #[test]
@@ -111,6 +121,7 @@ mod tests {
         let cfg = Config {
             default_model: Some(ModelId::MagentaRt2Base),
             default_ask_model: Some(ModelId::MusicFlamingo2601),
+            default_extract_model: Some(ModelId::SamAudioBase),
         };
 
         cfg.save_to(&path).unwrap();
@@ -120,6 +131,7 @@ mod tests {
         assert_eq!(loaded, cfg);
         assert!(raw.contains("\"magenta-rt2-base\""));
         assert!(raw.contains("\"music-flamingo-2601\""));
+        assert!(raw.contains("\"sam-audio-base\""));
     }
 
     #[test]
@@ -127,6 +139,7 @@ mod tests {
         let cfg = Config {
             default_model: Some(ModelId::MagentaRt2Small),
             default_ask_model: Some(ModelId::MusicFlamingo2601),
+            default_extract_model: Some(ModelId::SamAudioBase),
         };
 
         assert_eq!(cfg.effective_model(None), ModelId::MagentaRt2Small);
@@ -138,6 +151,11 @@ mod tests {
         assert_eq!(
             cfg.effective_ask_model(Some(ModelId::AudioFlamingoNext)),
             ModelId::AudioFlamingoNext
+        );
+        assert_eq!(cfg.effective_extract_model(None), ModelId::SamAudioBase);
+        assert_eq!(
+            cfg.effective_extract_model(Some(ModelId::SamAudioLarge)),
+            ModelId::SamAudioLarge
         );
     }
 }

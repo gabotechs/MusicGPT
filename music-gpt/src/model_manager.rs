@@ -15,6 +15,7 @@ use crate::config;
 pub enum ModelKind {
     Generate,
     Ask,
+    Extract,
 }
 
 /// Supported built-in models.
@@ -45,11 +46,23 @@ pub enum ModelId {
     #[value(name = "music-flamingo-2601")]
     #[serde(rename = "music-flamingo-2601")]
     MusicFlamingo2601,
+    #[value(name = "sam-audio-small")]
+    #[serde(rename = "sam-audio-small")]
+    SamAudioSmall,
+    #[value(name = "sam-audio-base")]
+    #[serde(rename = "sam-audio-base")]
+    SamAudioBase,
+    #[value(name = "sam-audio-large")]
+    #[serde(rename = "sam-audio-large")]
+    SamAudioLarge,
 }
 
 impl ModelId {
     /// Default model for `musicgpt ask`.
     pub const DEFAULT_ASK: ModelId = ModelId::AudioFlamingoNext;
+
+    /// Default model for `musicgpt extract`.
+    pub const DEFAULT_EXTRACT: ModelId = ModelId::SamAudioSmall;
 
     /// All built-in models in display order.
     pub const ALL: &'static [ModelId] = &[
@@ -61,6 +74,9 @@ impl ModelId {
         ModelId::AceStep15Turbo,
         ModelId::AudioFlamingoNext,
         ModelId::MusicFlamingo2601,
+        ModelId::SamAudioSmall,
+        ModelId::SamAudioBase,
+        ModelId::SamAudioLarge,
     ];
 
     /// Static metadata for this model.
@@ -74,6 +90,9 @@ impl ModelId {
             ModelId::AceStep15Turbo => &ACE_STEP_15_TURBO,
             ModelId::AudioFlamingoNext => &AUDIO_FLAMINGO_NEXT,
             ModelId::MusicFlamingo2601 => &MUSIC_FLAMINGO_2601,
+            ModelId::SamAudioSmall => &SAM_AUDIO_SMALL,
+            ModelId::SamAudioBase => &SAM_AUDIO_BASE,
+            ModelId::SamAudioLarge => &SAM_AUDIO_LARGE,
         }
     }
 }
@@ -240,6 +259,54 @@ const MUSIC_FLAMINGO_2601: ModelSpec = ModelSpec {
     hf_filename: "music-flamingo-2601-q8_0.gguf",
     local_filename: "music-flamingo-2601-q8_0.gguf",
     approx_bytes: 9_312_778_080,
+};
+
+const SAM_AUDIO_SMALL: ModelSpec = ModelSpec {
+    id: ModelId::SamAudioSmall,
+    kind: ModelKind::Extract,
+    slug: "sam-audio-small",
+    display_name: "SAM Audio Small (Q8_0)",
+    description: "Fast prompt-conditioned sound separation and instrument extraction (48 kHz mono)",
+    capabilities: &["text-extract", "time-anchors", "residual"],
+    example: "musicgpt extract song.wav \"drums\" -o drums.wav",
+    audiocpp_family: "sam_audio",
+    hf_owner: "audio-cpp",
+    hf_repo: "SAM-Audio-GGUF",
+    hf_filename: "sam-audio-small-q8_0.gguf",
+    local_filename: "sam-audio-small-q8_0.gguf",
+    approx_bytes: 2_380_000_000,
+};
+
+const SAM_AUDIO_BASE: ModelSpec = ModelSpec {
+    id: ModelId::SamAudioBase,
+    kind: ModelKind::Extract,
+    slug: "sam-audio-base",
+    display_name: "SAM Audio Base (Q8_0)",
+    description: "Higher-accuracy prompt-conditioned sound separation and instrument extraction (48 kHz mono)",
+    capabilities: &["text-extract", "time-anchors", "residual"],
+    example: "musicgpt extract song.wav \"synthesizer lead\" --model sam-audio-base -o synth.wav",
+    audiocpp_family: "sam_audio",
+    hf_owner: "audio-cpp",
+    hf_repo: "SAM-Audio-GGUF",
+    hf_filename: "sam-audio-base-q8_0.gguf",
+    local_filename: "sam-audio-base-q8_0.gguf",
+    approx_bytes: 3_100_000_000,
+};
+
+const SAM_AUDIO_LARGE: ModelSpec = ModelSpec {
+    id: ModelId::SamAudioLarge,
+    kind: ModelKind::Extract,
+    slug: "sam-audio-large",
+    display_name: "SAM Audio Large (Q8_0)",
+    description: "Largest SAM Audio model for complex mixes and fine-grained sound extraction (48 kHz mono)",
+    capabilities: &["text-extract", "time-anchors", "residual"],
+    example: "musicgpt extract song.wav \"snare drum\" --model sam-audio-large --low-mem -o snare.wav",
+    audiocpp_family: "sam_audio",
+    hf_owner: "audio-cpp",
+    hf_repo: "SAM-Audio-GGUF",
+    hf_filename: "sam-audio-large-q8_0.gguf",
+    local_filename: "sam-audio-large-q8_0.gguf",
+    approx_bytes: 5_030_000_000,
 };
 
 /// Byte-level progress snapshot emitted during a model download.
