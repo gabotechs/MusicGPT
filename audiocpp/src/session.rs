@@ -8,7 +8,7 @@ use audiocpp_sys::{
     audiocpp_stream_input_kind, audiocpp_stream_output_kind, lib,
 };
 
-use crate::error::{check, cstr_to_string, validate_pcm_frames, Result};
+use crate::error::{check, cstr_to_string, slice_mut_ptr, slice_ptr, validate_pcm_frames, Result};
 use crate::options::BackendInfo;
 use crate::request::Request;
 use crate::result::AudioResult;
@@ -85,19 +85,14 @@ impl Session {
     pub fn run_batch(&mut self, requests: &[&Request]) -> Result<Vec<AudioResult>> {
         let ptrs: Vec<*const audiocpp_request> = requests.iter().map(|r| r.as_raw_ptr()).collect();
         let mut out: Vec<*mut audiocpp_result> = vec![ptr::null_mut(); ptrs.len()];
-        let req_ptr = if ptrs.is_empty() {
-            ptr::null()
-        } else {
-            ptrs.as_ptr()
-        };
-        let out_ptr = if out.is_empty() {
-            ptr::null_mut()
-        } else {
-            out.as_mut_ptr()
-        };
 
         check(unsafe {
-            lib().audiocpp_session_run_batch(self.raw.as_ptr(), req_ptr, ptrs.len(), out_ptr)
+            lib().audiocpp_session_run_batch(
+                self.raw.as_ptr(),
+                slice_ptr(&ptrs),
+                ptrs.len(),
+                slice_mut_ptr(&mut out),
+            )
         })?;
         Ok(out
             .into_iter()
@@ -134,15 +129,10 @@ impl Session {
         }
 
         let ptrs: Vec<*const audiocpp_request> = requests.iter().map(|r| r.as_raw_ptr()).collect();
-        let req_ptr = if ptrs.is_empty() {
-            ptr::null()
-        } else {
-            ptrs.as_ptr()
-        };
         check(unsafe {
             lib().audiocpp_session_run_batch_callback(
                 self.raw.as_ptr(),
-                req_ptr,
+                slice_ptr(&ptrs),
                 ptrs.len(),
                 Some(trampoline::<F>),
                 (&mut callback as *mut F) as *mut c_void,
@@ -219,11 +209,6 @@ impl Session {
         want_event: bool,
     ) -> Result<Option<Event>> {
         let frames = validate_pcm_frames(samples, channels)?;
-        let samples_ptr = if samples.is_empty() {
-            ptr::null()
-        } else {
-            samples.as_ptr()
-        };
         let mut raw_event = ptr::null_mut();
         let out_ptr = if want_event {
             &mut raw_event as *mut *mut audiocpp_event
@@ -233,7 +218,7 @@ impl Session {
         check(unsafe {
             lib().audiocpp_stream_push(
                 self.raw.as_ptr(),
-                samples_ptr,
+                slice_ptr(samples),
                 frames,
                 sample_rate,
                 channels,

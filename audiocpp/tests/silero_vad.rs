@@ -178,7 +178,6 @@ mod tests {
 
     const UPSTREAM_TAG: &str = "v0.9.9";
     static RUNTIME_LOCK: Mutex<()> = Mutex::new(());
-    static FIXTURES_LOCK: Mutex<()> = Mutex::new(());
     static FIXTURES: OnceLock<Fixtures> = OnceLock::new();
 
     struct AudioClip {
@@ -210,10 +209,6 @@ mod tests {
     }
 
     fn fixtures() -> &'static Fixtures {
-        if let Some(f) = FIXTURES.get() {
-            return f;
-        }
-        let _guard = FIXTURES_LOCK.lock().unwrap();
         FIXTURES.get_or_init(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()

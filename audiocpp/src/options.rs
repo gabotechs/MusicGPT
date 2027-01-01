@@ -1,12 +1,12 @@
 use std::ffi::CString;
 use std::fmt;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 
 use audiocpp_sys::{
     audiocpp_backend_config, audiocpp_model_config, audiocpp_option_scope, audiocpp_options, lib,
 };
 
-use crate::error::{check, opt_cstring, to_cstring, Result};
+use crate::error::{check, opt_cstr_ptr, opt_cstring, to_cstring, Result};
 
 /// Scope in which a model option applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -120,12 +120,10 @@ impl ModelConfig {
         let weight_id = opt_cstring(self.weight_id.as_deref())?;
         let model_spec_override = opt_cstring(self.model_spec_override.as_deref())?;
         let raw = audiocpp_model_config {
-            family_hint: family_hint.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-            config_id: config_id.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-            weight_id: weight_id.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-            model_spec_override: model_spec_override
-                .as_ref()
-                .map_or(ptr::null(), |s| s.as_ptr()),
+            family_hint: opt_cstr_ptr(&family_hint),
+            config_id: opt_cstr_ptr(&config_id),
+            weight_id: opt_cstr_ptr(&weight_id),
+            model_spec_override: opt_cstr_ptr(&model_spec_override),
         };
         Ok(OwnedModelConfig {
             _family_hint: family_hint,
@@ -187,7 +185,7 @@ impl BackendConfig {
     pub(crate) fn to_ffi(&self) -> Result<OwnedBackendConfig> {
         let backend = opt_cstring(self.backend.as_deref())?;
         let raw = audiocpp_backend_config {
-            backend: backend.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            backend: opt_cstr_ptr(&backend),
             device: self.device,
             threads: self.threads,
         };

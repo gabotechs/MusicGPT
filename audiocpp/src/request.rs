@@ -1,10 +1,12 @@
 use std::ffi::{c_char, c_void, CString};
 use std::fmt;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 
 use audiocpp_sys::{audiocpp_artifact_kind, audiocpp_request, lib};
 
-use crate::error::{check, opt_cstring, to_cstring, validate_pcm_frames, Result};
+use crate::error::{
+    check, opt_cstr_ptr, opt_cstring, slice_ptr, to_cstring, validate_pcm_frames, Result,
+};
 
 /// Opaque artifact payload category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,9 +75,12 @@ impl Request {
     pub fn set_text(&mut self, text: &str, language: Option<&str>) -> Result<&mut Self> {
         let text_c = to_cstring(text)?;
         let lang_c = opt_cstring(language)?;
-        let lang_ptr = lang_c.as_ref().map_or(ptr::null(), |s| s.as_ptr());
         check(unsafe {
-            lib().audiocpp_request_set_text(self.raw.as_ptr(), text_c.as_ptr(), lang_ptr)
+            lib().audiocpp_request_set_text(
+                self.raw.as_ptr(),
+                text_c.as_ptr(),
+                opt_cstr_ptr(&lang_c),
+            )
         })?;
         Ok(self)
     }
@@ -97,13 +102,14 @@ impl Request {
         channels: i32,
     ) -> Result<&mut Self> {
         let frames = validate_pcm_frames(samples, channels)?;
-        let ptr = if samples.is_empty() {
-            ptr::null()
-        } else {
-            samples.as_ptr()
-        };
         check(unsafe {
-            lib().audiocpp_request_set_audio(self.raw.as_ptr(), ptr, frames, sample_rate, channels)
+            lib().audiocpp_request_set_audio(
+                self.raw.as_ptr(),
+                slice_ptr(samples),
+                frames,
+                sample_rate,
+                channels,
+            )
         })?;
         Ok(self)
     }
@@ -116,15 +122,10 @@ impl Request {
         channels: i32,
     ) -> Result<&mut Self> {
         let frames = validate_pcm_frames(samples, channels)?;
-        let ptr = if samples.is_empty() {
-            ptr::null()
-        } else {
-            samples.as_ptr()
-        };
         check(unsafe {
             lib().audiocpp_request_set_voice_audio(
                 self.raw.as_ptr(),
-                ptr,
+                slice_ptr(samples),
                 frames,
                 sample_rate,
                 channels,
@@ -191,18 +192,13 @@ impl Request {
     /// Attaches an opaque artifact payload and returns its index.
     pub fn add_artifact(&mut self, kind: ArtifactKind, id: &str, payload: &[u8]) -> Result<usize> {
         let id_c = to_cstring(id)?;
-        let payload_ptr = if payload.is_empty() {
-            ptr::null()
-        } else {
-            payload.as_ptr() as *const c_void
-        };
         let mut index = 0usize;
         check(unsafe {
             lib().audiocpp_request_add_artifact(
                 self.raw.as_ptr(),
                 kind.into(),
                 id_c.as_ptr(),
-                payload_ptr,
+                slice_ptr(payload) as *const c_void,
                 payload.len(),
                 &mut index,
             )
@@ -243,16 +239,11 @@ impl Request {
             .map(|&s| to_cstring(s))
             .collect::<Result<_>>()?;
         let ptrs: Vec<*const c_char> = owned.iter().map(|s| s.as_ptr()).collect();
-        let arr_ptr = if ptrs.is_empty() {
-            ptr::null()
-        } else {
-            ptrs.as_ptr()
-        };
         check(unsafe {
             lib().audiocpp_request_set_option_array(
                 self.raw.as_ptr(),
                 key_c.as_ptr(),
-                arr_ptr,
+                slice_ptr(&ptrs),
                 ptrs.len(),
             )
         })?;

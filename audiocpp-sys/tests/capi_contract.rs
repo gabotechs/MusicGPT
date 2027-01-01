@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use std::ffi::{c_char, c_void};
-    use std::fs;
+    use std::io::Write;
     use std::ptr;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -55,13 +55,11 @@ mod tests {
         assert!(count > 0);
         assert!(!unsafe { lib.audiocpp_task_name(0) }.is_null());
         assert!(unsafe { lib.audiocpp_task_name(count) }.is_null());
-        let music = cstr("music");
-        let missing = cstr("__nonexistent__");
         assert_eq!(
-            from_cstr(unsafe { lib.audiocpp_task_from_spec_name(music.as_ptr()) }),
+            from_cstr(unsafe { lib.audiocpp_task_from_spec_name(c"music".as_ptr()) }),
             "gen"
         );
-        assert!(unsafe { lib.audiocpp_task_from_spec_name(missing.as_ptr()) }.is_null());
+        assert!(unsafe { lib.audiocpp_task_from_spec_name(c"__nonexistent__".as_ptr()) }.is_null());
     }
 
     #[test]
@@ -110,12 +108,11 @@ mod tests {
         let _guard = lock_runtime();
         let lib = api();
         let reg = create_registry();
-        let corrupt_gguf =
-            std::env::temp_dir().join(format!("audiocpp_corrupt_{}.gguf", std::process::id()));
+        let mut corrupt_gguf = tempfile::Builder::new().suffix(".gguf").tempfile().unwrap();
         let mut bytes = [0u8; 16];
         bytes[..4].copy_from_slice(b"GGUF");
-        fs::write(&corrupt_gguf, bytes).unwrap();
-        let path = cstr(corrupt_gguf.to_str().unwrap());
+        corrupt_gguf.write_all(&bytes).unwrap();
+        let path = cstr(corrupt_gguf.path().to_str().unwrap());
         let state = LogState {
             count: AtomicUsize::new(0),
             last_level: AtomicU32::new(u32::MAX),
@@ -132,7 +129,6 @@ mod tests {
             lib.audiocpp_log_set(None, ptr::null_mut());
             lib.audiocpp_registry_free(reg);
         }
-        let _ = fs::remove_file(&corrupt_gguf);
 
         assert_ne!(status, audiocpp_status::AUDIOCPP_OK);
         assert!(model.is_null());
@@ -148,24 +144,18 @@ mod tests {
         let lib = api();
         let req = unsafe { lib.audiocpp_request_create() };
         let pcm = [0.0_f32, 0.25, -0.25, 0.5];
-        let lofi = cstr("lofi");
-        let en = cstr("en");
-        let voice = cstr("voice-1");
-        let calm = cstr("calm");
-        let genre = cstr("genre");
-        let jazz = cstr("jazz");
 
         unsafe {
             assert_eq!(
-                lib.audiocpp_request_set_text(req, lofi.as_ptr(), ptr::null()),
+                lib.audiocpp_request_set_text(req, c"lofi".as_ptr(), ptr::null()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_text(req, lofi.as_ptr(), en.as_ptr()),
+                lib.audiocpp_request_set_text(req, c"lofi".as_ptr(), c"en".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_text_language(req, en.as_ptr()),
+                lib.audiocpp_request_set_text_language(req, c"en".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
@@ -177,15 +167,15 @@ mod tests {
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_voice_id(req, voice.as_ptr()),
+                lib.audiocpp_request_set_voice_id(req, c"voice-1".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_style_language(req, en.as_ptr()),
+                lib.audiocpp_request_set_style_language(req, c"en".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_emotion(req, calm.as_ptr()),
+                lib.audiocpp_request_set_emotion(req, c"calm".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
@@ -201,7 +191,7 @@ mod tests {
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_style_tag(req, genre.as_ptr(), jazz.as_ptr()),
+                lib.audiocpp_request_set_style_tag(req, c"genre".as_ptr(), c"jazz".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             lib.audiocpp_request_free(req);
@@ -214,22 +204,14 @@ mod tests {
         let req = unsafe { lib.audiocpp_request_create() };
         let mut idx = usize::MAX;
         let payload = [1u8, 2, 3, 4];
-        let melody = cstr("melody");
-        let bpm = cstr("bpm");
-        let bpm_val = cstr("120");
-        let seed = cstr("seed");
-        let seed_val = cstr("7");
-        let tags_key = cstr("tags");
-        let tag_a = cstr("piano");
-        let tag_b = cstr("warm");
-        let tag_ptrs = [tag_a.as_ptr(), tag_b.as_ptr()];
+        let tag_ptrs = [c"piano".as_ptr(), c"warm".as_ptr()];
 
         unsafe {
             assert_eq!(
                 lib.audiocpp_request_add_artifact(
                     req,
                     audiocpp_artifact_kind::AUDIOCPP_ARTIFACT_MIDI,
-                    melody.as_ptr(),
+                    c"melody".as_ptr(),
                     payload.as_ptr() as *const c_void,
                     payload.len(),
                     &mut idx,
@@ -238,24 +220,24 @@ mod tests {
             );
             assert_eq!(idx, 0);
             assert_eq!(
-                lib.audiocpp_request_set_artifact_meta(req, idx, bpm.as_ptr(), bpm_val.as_ptr()),
+                lib.audiocpp_request_set_artifact_meta(req, idx, c"bpm".as_ptr(), c"120".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_option(req, seed.as_ptr(), seed_val.as_ptr()),
+                lib.audiocpp_request_set_option(req, c"seed".as_ptr(), c"7".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
                 lib.audiocpp_request_set_option_array(
                     req,
-                    tags_key.as_ptr(),
+                    c"tags".as_ptr(),
                     tag_ptrs.as_ptr(),
                     tag_ptrs.len(),
                 ),
                 audiocpp_status::AUDIOCPP_OK
             );
             assert_eq!(
-                lib.audiocpp_request_set_option_array(req, tags_key.as_ptr(), ptr::null(), 0),
+                lib.audiocpp_request_set_option_array(req, c"tags".as_ptr(), ptr::null(), 0),
                 audiocpp_status::AUDIOCPP_OK
             );
             lib.audiocpp_request_free(req);

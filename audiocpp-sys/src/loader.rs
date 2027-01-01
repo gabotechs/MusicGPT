@@ -26,9 +26,7 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 #[cfg(windows)]
-pub(crate) unsafe fn load_os_library(
-    path: &OsStr,
-) -> Result<libloading::Library, libloading::Error> {
+unsafe fn load_os_library(path: &OsStr) -> Result<libloading::Library, libloading::Error> {
     use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
     // Search the DLL's own directory first for sibling DLLs (ggml.dll, ggml-base.dll,
     // vcomp140.dll, etc.), then System32 and PATH (for system CUDA/Vulkan runtimes).
@@ -40,9 +38,7 @@ pub(crate) unsafe fn load_os_library(
 }
 
 #[cfg(not(windows))]
-pub(crate) unsafe fn load_os_library(
-    path: &OsStr,
-) -> Result<libloading::Library, libloading::Error> {
+unsafe fn load_os_library(path: &OsStr) -> Result<libloading::Library, libloading::Error> {
     libloading::Library::new(path)
 }
 
@@ -82,17 +78,7 @@ pub(crate) fn resolve_library_path() -> Result<PathBuf, LoadError> {
 
     #[cfg(not(feature = "download"))]
     {
-        Ok(PathBuf::from(lib_filename()))
-    }
-}
-
-fn lib_filename() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "libaudiocpp.dylib"
-    } else if cfg!(target_os = "windows") {
-        "audiocpp.dll"
-    } else {
-        "libaudiocpp.so"
+        Ok(PathBuf::from(libloading::library_filename("audiocpp")))
     }
 }
 
@@ -104,22 +90,17 @@ mod download {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{lib_filename, LoadError};
+    use super::LoadError;
 
     const UPSTREAM_VERSION: &str = "v0.9.9";
-    const CACHE_DIR_ENV: &str = "AUDIOCPP_CACHE_DIR";
     static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    struct ArchiveSpec {
-        variant: &'static str,
-        archive: &'static str,
-    }
-
     pub(super) fn ensure_downloaded() -> Result<PathBuf, LoadError> {
-        let spec = archive_spec()?;
+        let (variant, suffix) = archive_spec()?;
+        let archive = format!("audio-{UPSTREAM_VERSION}-{suffix}");
         let version_dir = cache_root()?.join(UPSTREAM_VERSION);
-        let lib_dir = version_dir.join(spec.variant);
-        let lib_path = lib_dir.join(lib_filename());
+        let lib_dir = version_dir.join(variant);
+        let lib_path = lib_dir.join(libloading::library_filename("audiocpp"));
         let marker = lib_dir.join(".installed");
 
         if marker.exists() && lib_path.exists() {
@@ -130,16 +111,12 @@ mod download {
             .map_err(|e| LoadError::new(format!("failed to create audio.cpp cache dir: {e}")))?;
 
         let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging_dir = version_dir.join(format!(
-            ".staging-{}-{}-{seq}",
-            spec.variant,
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&staging_dir);
+        let staging_dir =
+            version_dir.join(format!(".staging-{variant}-{}-{seq}", std::process::id()));
         fs::create_dir_all(&staging_dir)
             .map_err(|e| LoadError::new(format!("failed to create staging dir: {e}")))?;
 
-        let res = populate_staging(&staging_dir, spec.archive);
+        let res = populate_staging(&staging_dir, &archive);
         if let Err(err) = res {
             let _ = fs::remove_dir_all(&staging_dir);
             return Err(err);
@@ -188,9 +165,6 @@ mod download {
     }
 
     fn cache_root() -> Result<PathBuf, LoadError> {
-        if let Some(custom) = env::var_os(CACHE_DIR_ENV).filter(|v| !v.is_empty()) {
-            return Ok(PathBuf::from(custom));
-        }
         #[cfg(target_os = "macos")]
         if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
             return Ok(PathBuf::from(home)
@@ -219,49 +193,28 @@ mod download {
         Ok(env::temp_dir().join("audiocpp-cache"))
     }
 
-    fn archive_spec() -> Result<ArchiveSpec, LoadError> {
+    fn archive_spec() -> Result<(&'static str, &'static str), LoadError> {
         let os = env::consts::OS;
         let arch = env::consts::ARCH;
         let use_cuda = cfg!(feature = "cuda");
         let use_vulkan = cfg!(feature = "vulkan");
 
         match (os, arch, use_cuda, use_vulkan) {
-            ("macos", "aarch64", _, _) => Ok(ArchiveSpec {
-                variant: "metal",
-                archive: "audio-v0.9.9-lib-macos-arm64-metal.tar.gz",
-            }),
-            ("macos", "x86_64", _, _) => Ok(ArchiveSpec {
-                variant: "cpu",
-                archive: "audio-v0.9.9-lib-macos-x64-cpu.tar.gz",
-            }),
-            ("linux", "x86_64", true, _) => Ok(ArchiveSpec {
-                variant: "cuda",
-                archive: "audio-v0.9.9-lib-ubuntu-x64-cuda12.8.tar.gz",
-            }),
-            ("linux", "x86_64", false, true) => Ok(ArchiveSpec {
-                variant: "vulkan",
-                archive: "audio-v0.9.9-lib-ubuntu-x64-vulkan-portable.tar.gz",
-            }),
-            ("linux", "x86_64", false, false) => Ok(ArchiveSpec {
-                variant: "cpu",
-                archive: "audio-v0.9.9-lib-ubuntu-x64-cpu-portable.tar.gz",
-            }),
-            ("linux", "aarch64", _, _) => Ok(ArchiveSpec {
-                variant: "cpu",
-                archive: "audio-v0.9.9-b583f2ff-lib-ubuntu-arm64-cpu-portable.tar.gz",
-            }),
-            ("windows", "x86_64", true, _) => Ok(ArchiveSpec {
-                variant: "cuda",
-                archive: "audio-v0.9.9-lib-windows-x64-cuda12.4.zip",
-            }),
-            ("windows", "x86_64", false, true) => Ok(ArchiveSpec {
-                variant: "vulkan",
-                archive: "audio-v0.9.9-lib-windows-x64-vulkan-portable.zip",
-            }),
-            ("windows", "x86_64", false, false) => Ok(ArchiveSpec {
-                variant: "cpu",
-                archive: "audio-v0.9.9-lib-windows-x64-cpu-portable.zip",
-            }),
+            ("macos", "aarch64", _, _) => Ok(("metal", "lib-macos-arm64-metal.tar.gz")),
+            ("macos", "x86_64", _, _) => Ok(("cpu", "lib-macos-x64-cpu.tar.gz")),
+            ("linux", "x86_64", true, _) => Ok(("cuda", "lib-ubuntu-x64-cuda12.8.tar.gz")),
+            ("linux", "x86_64", false, true) => {
+                Ok(("vulkan", "lib-ubuntu-x64-vulkan-portable.tar.gz"))
+            }
+            ("linux", "x86_64", false, false) => Ok(("cpu", "lib-ubuntu-x64-cpu-portable.tar.gz")),
+            ("linux", "aarch64", _, _) => {
+                Ok(("cpu", "b583f2ff-lib-ubuntu-arm64-cpu-portable.tar.gz"))
+            }
+            ("windows", "x86_64", true, _) => Ok(("cuda", "lib-windows-x64-cuda12.4.zip")),
+            ("windows", "x86_64", false, true) => {
+                Ok(("vulkan", "lib-windows-x64-vulkan-portable.zip"))
+            }
+            ("windows", "x86_64", false, false) => Ok(("cpu", "lib-windows-x64-cpu-portable.zip")),
             _ => Err(LoadError::new(format!(
                 "unsupported platform for prebuilt audio.cpp: {os}/{arch}"
             ))),
@@ -340,9 +293,10 @@ mod download {
 
         #[test]
         fn archive_spec_resolves_for_current_platform() {
-            let spec = archive_spec().expect("current platform should have a prebuilt archive");
-            assert!(!spec.variant.is_empty());
-            assert!(spec.archive.starts_with("audio-"));
+            let (variant, suffix) =
+                archive_spec().expect("current platform should have a prebuilt archive");
+            assert!(!variant.is_empty());
+            assert!(suffix.ends_with(".tar.gz") || suffix.ends_with(".zip"));
         }
 
         #[cfg(not(windows))]

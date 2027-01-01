@@ -4,7 +4,7 @@ use std::ptr::{self, NonNull};
 
 use audiocpp_sys::{self, audiocpp_registry, lib};
 
-use crate::error::{check, cstr_to_string, opt_cstring, to_cstring, Error, Result};
+use crate::error::{check, cstr_to_string, opt_cstr_ptr, opt_cstring, to_cstring, Error, Result};
 use crate::model::Model;
 use crate::options::{ModelConfig, Options};
 
@@ -34,7 +34,7 @@ impl Registry {
         let api = audiocpp_sys::try_lib().map_err(|err| Error::load_failed(err.to_string()))?;
         crate::sync_log_callback(api);
         let cfg_c = opt_cstring(config_path)?;
-        let cfg_ptr = cfg_c.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        let cfg_ptr = opt_cstr_ptr(&cfg_c);
         let mut raw = ptr::null_mut();
         check(unsafe { api.audiocpp_registry_create(cfg_ptr, &mut raw) })?;
         let raw = NonNull::new(raw).expect("audiocpp_registry_create returned null on Ok");

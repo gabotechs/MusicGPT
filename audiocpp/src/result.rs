@@ -114,18 +114,7 @@ impl AudioResult {
                 &mut channels,
             )
         })?;
-        let total = frames.saturating_mul(channels.max(0) as usize);
-        let samples = if samples_ptr.is_null() || total == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(samples_ptr, total) }
-        };
-        Ok(AudioView {
-            samples,
-            frames,
-            sample_rate,
-            channels,
-        })
+        Ok(unsafe { audio_view_from_raw(samples_ptr, frames, sample_rate, channels) })
     }
 
     /// Reads the primary text and language outputs, if present.
@@ -270,20 +259,9 @@ impl AudioResult {
                 &mut channels,
             )
         })?;
-        let total = frames.saturating_mul(channels.max(0) as usize);
-        let samples = if samples_ptr.is_null() || total == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(samples_ptr, total) }
-        };
         Ok(NamedAudioView {
             id: cstr_to_string(id),
-            audio: AudioView {
-                samples,
-                frames,
-                sample_rate,
-                channels,
-            },
+            audio: unsafe { audio_view_from_raw(samples_ptr, frames, sample_rate, channels) },
         })
     }
 
@@ -355,6 +333,29 @@ impl fmt::Debug for AudioResult {
             .field("named_audio", &self.named_audio_count())
             .field("artifacts", &self.artifact_count())
             .finish()
+    }
+}
+
+/// # Safety
+///
+/// `samples_ptr`, when non-null, must point to `frames * channels` valid `f32` samples for `'a`.
+unsafe fn audio_view_from_raw<'a>(
+    samples_ptr: *const f32,
+    frames: usize,
+    sample_rate: i32,
+    channels: i32,
+) -> AudioView<'a> {
+    let total = frames.saturating_mul(channels.max(0) as usize);
+    let samples = if samples_ptr.is_null() || total == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(samples_ptr, total) }
+    };
+    AudioView {
+        samples,
+        frames,
+        sample_rate,
+        channels,
     }
 }
 

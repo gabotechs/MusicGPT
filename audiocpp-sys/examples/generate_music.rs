@@ -72,10 +72,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
 
         let t0 = Instant::now();
-        let family = cstr("stable_audio");
         let model_path_c = cstr(model_path.to_str().unwrap());
         let model_cfg = audiocpp_model_config {
-            family_hint: family.as_ptr(),
+            family_hint: c"stable_audio".as_ptr(),
             config_id: ptr::null(),
             weight_id: ptr::null(),
             model_spec_override: ptr::null(),
@@ -94,11 +93,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         eprintln!("Loaded model in {:.2?}", t0.elapsed());
 
-        let backend_c = cstr("best");
-        let task = cstr("gen");
-        let mode = cstr("offline");
         let backend_cfg = audiocpp_backend_config {
-            backend: backend_c.as_ptr(),
+            backend: c"best".as_ptr(),
             device: 0,
             threads: 4,
         };
@@ -107,8 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             lib,
             lib.audiocpp_session_create(
                 model,
-                task.as_ptr(),
-                mode.as_ptr(),
+                c"gen".as_ptr(),
+                c"offline".as_ptr(),
                 &backend_cfg,
                 ptr::null(),
                 &mut session,
@@ -137,10 +133,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let req = lib.audiocpp_request_create();
         let prompt_c = cstr(prompt);
-        let en = cstr("en");
         check(
             lib,
-            lib.audiocpp_request_set_text(req, prompt_c.as_ptr(), en.as_ptr()),
+            lib.audiocpp_request_set_text(req, prompt_c.as_ptr(), c"en".as_ptr()),
             "set_text",
         )?;
         for (k, v) in [

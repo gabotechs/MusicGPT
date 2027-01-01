@@ -24,10 +24,9 @@ mod tests {
         let _guard = lock_runtime();
         let lib = api();
         let reg = create_registry();
-        let family = cstr("no_such_family");
         let path = cstr(fixtures().silero_dir.to_str().unwrap());
         let cfg = audiocpp_model_config {
-            family_hint: family.as_ptr(),
+            family_hint: c"no_such_family".as_ptr(),
             config_id: ptr::null(),
             weight_id: ptr::null(),
             model_spec_override: ptr::null(),
@@ -49,28 +48,23 @@ mod tests {
         let lib = api();
         let reg = create_registry();
         let model = load_silero_model(reg);
-        let vad = cstr("vad");
-        let tts = cstr("tts");
-        let nonsense = cstr("nonsense");
-        let offline = cstr("offline");
-        let streaming = cstr("streaming");
 
         unsafe {
             assert_eq!(from_cstr(lib.audiocpp_model_family(model)), "silero_vad");
             assert_eq!(
-                lib.audiocpp_model_supports(model, vad.as_ptr(), offline.as_ptr()),
+                lib.audiocpp_model_supports(model, c"vad".as_ptr(), c"offline".as_ptr()),
                 1
             );
             assert_eq!(
-                lib.audiocpp_model_supports(model, vad.as_ptr(), streaming.as_ptr()),
+                lib.audiocpp_model_supports(model, c"vad".as_ptr(), c"streaming".as_ptr()),
                 1
             );
             assert_eq!(
-                lib.audiocpp_model_supports(model, tts.as_ptr(), offline.as_ptr()),
+                lib.audiocpp_model_supports(model, c"tts".as_ptr(), c"offline".as_ptr()),
                 0
             );
             assert_eq!(
-                lib.audiocpp_model_supports(model, nonsense.as_ptr(), offline.as_ptr()),
+                lib.audiocpp_model_supports(model, c"nonsense".as_ptr(), c"offline".as_ptr()),
                 0
             );
             lib.audiocpp_model_free(model);
@@ -154,13 +148,8 @@ mod tests {
         let lib = api();
         let reg = create_registry();
         let model = load_silero_model(reg);
-        let key = cstr("threshold");
-        let val = cstr("not-a-number");
-        let task = cstr("vad");
-        let mode = cstr("offline");
-        let cpu = cstr("cpu");
         let cfg = audiocpp_backend_config {
-            backend: cpu.as_ptr(),
+            backend: c"cpu".as_ptr(),
             device: 0,
             threads: 2,
         };
@@ -168,14 +157,14 @@ mod tests {
         unsafe {
             let opts = lib.audiocpp_options_create();
             assert_eq!(
-                lib.audiocpp_options_set(opts, key.as_ptr(), val.as_ptr()),
+                lib.audiocpp_options_set(opts, c"threshold".as_ptr(), c"not-a-number".as_ptr()),
                 audiocpp_status::AUDIOCPP_OK
             );
             let mut session = ptr::null_mut();
             let status = lib.audiocpp_session_create(
                 model,
-                task.as_ptr(),
-                mode.as_ptr(),
+                c"vad".as_ptr(),
+                c"offline".as_ptr(),
                 &cfg,
                 opts,
                 &mut session,
@@ -196,11 +185,8 @@ mod tests {
         let lib = api();
         let reg = create_registry();
         let model = load_silero_model(reg);
-        let best_c = cstr("best");
-        let task = cstr("vad");
-        let mode = cstr("offline");
         let best = audiocpp_backend_config {
-            backend: best_c.as_ptr(),
+            backend: c"best".as_ptr(),
             device: 0,
             threads: 2,
         };
@@ -209,8 +195,8 @@ mod tests {
             let mut session = ptr::null_mut();
             let status = lib.audiocpp_session_create_with_impl(
                 model,
-                task.as_ptr(),
-                mode.as_ptr(),
+                c"vad".as_ptr(),
+                c"offline".as_ptr(),
                 &best,
                 ptr::null(),
                 ptr::null(),

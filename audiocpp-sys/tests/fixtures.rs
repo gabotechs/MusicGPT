@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+pub use audiocpp_sys::lib as api;
 use audiocpp_sys::{
     audiocpp_backend_config, audiocpp_model, audiocpp_model_config, audiocpp_registry,
-    audiocpp_request, audiocpp_result, audiocpp_session, audiocpp_status, AudiocppLib,
+    audiocpp_request, audiocpp_result, audiocpp_session, audiocpp_status,
 };
 
 const UPSTREAM_TAG: &str = "v0.9.9";
 
 // Upstream `audiocpp_log_set` and GGML backend discovery/init mutate process-global state.
 static RUNTIME_LOCK: Mutex<()> = Mutex::new(());
-static FIXTURES_LOCK: Mutex<()> = Mutex::new(());
 static FIXTURES: OnceLock<Fixtures> = OnceLock::new();
 
 pub struct AudioClip {
@@ -31,10 +31,6 @@ pub struct Fixtures {
 
 pub fn lock_runtime() -> MutexGuard<'static, ()> {
     RUNTIME_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-pub fn api() -> &'static AudiocppLib {
-    audiocpp_sys::lib()
 }
 
 pub fn cstr(s: &str) -> CString {
@@ -64,10 +60,9 @@ pub fn create_registry() -> *mut audiocpp_registry {
 }
 
 pub fn load_silero_model(reg: *mut audiocpp_registry) -> *mut audiocpp_model {
-    let family = cstr("silero_vad");
     let path = cstr(fixtures().silero_dir.to_str().unwrap());
     let cfg = audiocpp_model_config {
-        family_hint: family.as_ptr(),
+        family_hint: c"silero_vad".as_ptr(),
         config_id: ptr::null(),
         weight_id: ptr::null(),
         model_spec_override: ptr::null(),
@@ -81,11 +76,9 @@ pub fn load_silero_model(reg: *mut audiocpp_registry) -> *mut audiocpp_model {
 }
 
 pub fn create_vad_session(model: *const audiocpp_model, mode: &str) -> *mut audiocpp_session {
-    let task = cstr("vad");
     let mode_c = cstr(mode);
-    let backend = cstr("cpu");
     let cfg = audiocpp_backend_config {
-        backend: backend.as_ptr(),
+        backend: c"cpu".as_ptr(),
         device: 0,
         threads: 2,
     };
@@ -93,7 +86,7 @@ pub fn create_vad_session(model: *const audiocpp_model, mode: &str) -> *mut audi
     let status = unsafe {
         api().audiocpp_session_create(
             model,
-            task.as_ptr(),
+            c"vad".as_ptr(),
             mode_c.as_ptr(),
             &cfg,
             ptr::null(),
@@ -137,12 +130,13 @@ pub fn collect_segments(result: *const audiocpp_result) -> Vec<(i64, i64)> {
 }
 
 pub fn fixtures() -> &'static Fixtures {
-    if let Some(f) = FIXTURES.get() {
-        return f;
-    }
-    let _guard = FIXTURES_LOCK.lock().unwrap();
     FIXTURES.get_or_init(|| {
-        let root = fixture_root();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("target")
+            .join("audiocpp-test-fixtures")
+            .join(UPSTREAM_TAG);
         let silero_dir = root.join("silero_vad");
         fs::create_dir_all(&silero_dir).unwrap();
 
@@ -162,29 +156,12 @@ pub fn fixtures() -> &'static Fixtures {
     })
 }
 
-fn fixture_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("target")
-        .join("audiocpp-test-fixtures")
-        .join(UPSTREAM_TAG)
-}
-
 fn download_if_missing(dest: &Path, url: &str) {
     if dest.exists() {
         return;
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
     let tmp = dest.with_extension("part");
-    let mut resp = reqwest::blocking::Client::builder()
-        .timeout(None)
-        .build()
-        .unwrap()
-        .get(url)
-        .send()
+    let mut resp = reqwest::blocking::get(url)
         .unwrap()
         .error_for_status()
         .unwrap();

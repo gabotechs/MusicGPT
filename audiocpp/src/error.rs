@@ -106,14 +106,28 @@ pub(crate) fn opt_cstring(s: Option<&str>) -> Result<Option<CString>> {
     s.map(to_cstring).transpose()
 }
 
-pub(crate) fn cstr_to_string(ptr: *const c_char) -> String {
-    if ptr.is_null() {
-        String::new()
+pub(crate) fn opt_cstr_ptr(s: &Option<CString>) -> *const c_char {
+    s.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())
+}
+
+pub(crate) fn slice_ptr<T>(s: &[T]) -> *const T {
+    if s.is_empty() {
+        std::ptr::null()
     } else {
-        unsafe { CStr::from_ptr(ptr) }
-            .to_string_lossy()
-            .into_owned()
+        s.as_ptr()
     }
+}
+
+pub(crate) fn slice_mut_ptr<T>(s: &mut [T]) -> *mut T {
+    if s.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        s.as_mut_ptr()
+    }
+}
+
+pub(crate) fn cstr_to_string(ptr: *const c_char) -> String {
+    cstr_to_opt_string(ptr).unwrap_or_default()
 }
 
 pub(crate) fn cstr_to_opt_string(ptr: *const c_char) -> Option<String> {

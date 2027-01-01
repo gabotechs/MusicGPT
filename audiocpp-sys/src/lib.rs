@@ -16,16 +16,6 @@ pub use loader::LoadError;
 static GLOBAL_LIB: OnceLock<AudiocppLib> = OnceLock::new();
 static INIT_LOCK: Mutex<()> = Mutex::new(());
 
-/// Loads `libaudiocpp` from `path` with platform-appropriate sibling-library resolution.
-///
-/// # Safety
-///
-/// `path` must point to a compatible `audio.cpp` shared library matching `include/audiocpp.h`.
-pub unsafe fn load(path: impl AsRef<OsStr>) -> Result<AudiocppLib, libloading::Error> {
-    let library = loader::load_os_library(path.as_ref())?;
-    AudiocppLib::from_library(library)
-}
-
 /// Explicitly initializes the process-global [`AudiocppLib`] from `path`, verifying ABI major
 /// version compatibility.
 ///
@@ -35,15 +25,7 @@ pub unsafe fn load(path: impl AsRef<OsStr>) -> Result<AudiocppLib, libloading::E
 ///
 /// `path` must point to a compatible `audio.cpp` shared library matching `include/audiocpp.h`.
 pub unsafe fn init_from(path: impl AsRef<OsStr>) -> Result<&'static AudiocppLib, LoadError> {
-    if let Some(lib) = GLOBAL_LIB.get() {
-        return Ok(lib);
-    }
-    let _guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(lib) = GLOBAL_LIB.get() {
-        return Ok(lib);
-    }
-    let loaded = loader::load_and_verify(path.as_ref())?;
-    Ok(GLOBAL_LIB.get_or_init(|| loaded))
+    init_once(|| loader::load_and_verify(path.as_ref()))
 }
 
 /// Returns the process-global [`AudiocppLib`] if it has already been loaded, without triggering
@@ -56,6 +38,15 @@ pub fn loaded() -> Option<&'static AudiocppLib> {
 /// (honoring `AUDIOCPP_LIB`, downloading the pinned upstream binary into the local cache when the
 /// `download` feature is enabled, or falling back to OS library search paths).
 pub fn try_lib() -> Result<&'static AudiocppLib, LoadError> {
+    init_once(|| {
+        let path = loader::resolve_library_path()?;
+        unsafe { loader::load_and_verify(path.as_os_str()) }
+    })
+}
+
+fn init_once(
+    f: impl FnOnce() -> Result<AudiocppLib, LoadError>,
+) -> Result<&'static AudiocppLib, LoadError> {
     if let Some(lib) = GLOBAL_LIB.get() {
         return Ok(lib);
     }
@@ -63,8 +54,7 @@ pub fn try_lib() -> Result<&'static AudiocppLib, LoadError> {
     if let Some(lib) = GLOBAL_LIB.get() {
         return Ok(lib);
     }
-    let path = loader::resolve_library_path()?;
-    let loaded = unsafe { loader::load_and_verify(path.as_os_str()) }?;
+    let loaded = f()?;
     Ok(GLOBAL_LIB.get_or_init(|| loaded))
 }
 

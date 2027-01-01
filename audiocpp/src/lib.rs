@@ -14,7 +14,6 @@ mod stream;
 
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
 use std::ptr;
 use std::sync::{Mutex, RwLock};
 
@@ -61,16 +60,6 @@ impl From<audiocpp_log_level> for LogLevel {
             audiocpp_log_level::AUDIOCPP_LOG_LEVEL_CONT => Self::Cont,
         }
     }
-}
-
-/// Explicitly loads `libaudiocpp` from `path`, overriding automatic discovery/download.
-///
-/// Subsequent calls after initialization are no-ops.
-pub fn init_from(path: impl AsRef<Path>) -> Result<()> {
-    let api = unsafe { audiocpp_sys::init_from(path.as_ref()) }
-        .map_err(|err| Error::load_failed(err.to_string()))?;
-    sync_log_callback(api);
-    Ok(())
 }
 
 /// Packed `(major << 16) | (minor << 8) | patch` C ABI version reported by `libaudiocpp`.
