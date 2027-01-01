@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_COMMON_H
+#define AUDIOCPP_SYS_COMMON_H
 
 #include <audiocpp.h>
 #include <cstdint>
@@ -31,3 +32,5 @@ inline void assign_c_str(rust::String& out, const char* s) {
 }
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_COMMON_H

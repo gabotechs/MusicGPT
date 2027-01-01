@@ -110,21 +110,21 @@ fn run_generate(
     stages.extend(stream.into_stages());
 
     let t_out = Instant::now();
-    let (output, frames, sample_rate, channels) = sink.finish()?;
+    let finished = sink.finish()?;
     push_stage(
         stages,
         "output.write",
         t_out,
-        output.as_ref().map(|p| p.display().to_string()),
+        finished.output.as_ref().map(|p| p.display().to_string()),
     );
 
     Ok(RunOutcome::Generate(GenerateOutcome {
         model: model_id.to_string(),
-        output,
+        output: finished.output,
         chunks,
-        frames,
-        sample_rate,
-        channels,
+        frames: finished.frames,
+        sample_rate: finished.sample_rate,
+        channels: finished.channels,
         daemon_spawned,
     }))
 }
@@ -586,26 +586,48 @@ enum TargetWavSink {
     File(PathBuf, StreamingWavWriter<File>),
 }
 
+struct FinishedWav {
+    output: Option<PathBuf>,
+    frames: u64,
+    sample_rate: u32,
+    channels: u16,
+}
+
 impl TargetWavSink {
-    fn finish(self) -> Result<(Option<PathBuf>, u64, u32, u16), Box<dyn std::error::Error>> {
+    fn finish(self) -> Result<FinishedWav, Box<dyn std::error::Error>> {
         match self {
-            Self::Pending(_) => Ok((None, 0, 0, 0)),
+            Self::Pending(_) => Ok(FinishedWav {
+                output: None,
+                frames: 0,
+                sample_rate: 0,
+                channels: 0,
+            }),
             Self::Stdout(wav) => {
                 let frames = wav.frames_written();
-                let (sr, ch) = wav.format().unwrap_or((0, 0));
+                let (sample_rate, channels) = wav.format().unwrap_or((0, 0));
                 if let Err(err) = wav.finish_stream() {
                     if !is_broken_pipe(&err) {
                         return Err(err.into());
                     }
                 }
-                Ok((None, frames, sr, ch))
+                Ok(FinishedWav {
+                    output: None,
+                    frames,
+                    sample_rate,
+                    channels,
+                })
             }
             Self::File(path, wav) => {
                 let frames = wav.frames_written();
-                let (sr, ch) = wav.format().unwrap_or((0, 0));
+                let (sample_rate, channels) = wav.format().unwrap_or((0, 0));
                 wav.finish_seekable()?;
                 eprintln!("Wrote {}", path.display());
-                Ok((Some(path), frames, sr, ch))
+                Ok(FinishedWav {
+                    output: Some(path),
+                    frames,
+                    sample_rate,
+                    channels,
+                })
             }
         }
     }

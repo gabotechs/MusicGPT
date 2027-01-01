@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_REGISTRY_H
+#define AUDIOCPP_SYS_REGISTRY_H
 
 #include <audiocpp.h>
 #include <cstddef>
@@ -30,3 +31,5 @@ NullableString audiocpp_task_name_raw(size_t index);
 NullableString audiocpp_task_from_spec_name_raw(rust::Str spec_task);
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_REGISTRY_H

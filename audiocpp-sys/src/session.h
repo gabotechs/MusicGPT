@@ -1,4 +1,5 @@
-#pragma once
+#ifndef AUDIOCPP_SYS_SESSION_H
+#define AUDIOCPP_SYS_SESSION_H
 
 #include <audiocpp.h>
 #include <cstddef>
@@ -68,3 +69,5 @@ AudiocppStatus audiocpp_session_run_batch_callback_raw(
     uint8_t* user_data);
 
 } // namespace audiocpp_bridge
+
+#endif // AUDIOCPP_SYS_SESSION_H
